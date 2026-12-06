@@ -11,6 +11,11 @@
 #   scripts/release.sh --publish --attach EXTRA.exe   # attach extra assets
 #   scripts/release.sh --publish --github     # require the GitHub mirror
 #   scripts/release.sh --publish --no-github  # Forgejo only
+#   scripts/release.sh --prune-only --prune-dry-run  # preview Forgejo cleanup only
+# On publish, older familiar-version releases on Forgejo are deleted so only
+# the current tag remains there. GitHub Releases are separate objects and keep
+# every tagged version; pruning never issues a GitHub API call. Use
+# --no-prune-forgejo to keep old Forgejo releases.
 #
 # The internal Forgejo host and slug are read from the environment
 # (FAMILIAR_FORGEJO / FAMILIAR_REPO) — no host name is baked into the published
@@ -36,6 +41,9 @@ DESKTOP=-1 # unset — decided by --publish below
 GITHUB=-1  # unset — decided by the token below
 ATTACH_FILES=""
 PENDING_ATTACH=0
+PRUNE=1
+PRUNE_ONLY=0
+PRUNE_DRY=0
 for arg in "$@"; do
   case "$arg" in
     --publish) PUBLISH=1 ;;
@@ -43,6 +51,9 @@ for arg in "$@"; do
     --no-desktop) DESKTOP=0 ;;
     --github) GITHUB=1 ;;
     --no-github) GITHUB=0 ;;
+    --no-prune-forgejo) PRUNE=0 ;;
+    --prune-only) PRUNE_ONLY=1; PRUNE=1 ;;
+    --prune-dry-run) PRUNE_DRY=1 ;;
     --attach) PENDING_ATTACH=1 ;;
     *)
       if [ "$PENDING_ATTACH" -eq 1 ]; then
@@ -78,6 +89,7 @@ TARBALL="familiar-v${VERSION}.tar.gz"
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
 
+if [ "$PRUNE_ONLY" -ne 1 ]; then
 echo "== building (tsc -b) =="
 npm run build
 
@@ -116,8 +128,9 @@ echo "artifacts:"
 for f in $ARTIFACTS; do
   ls -lh "$f" | awk '{print "  " $NF " (" $5 ")"}'
 done
+fi
 
-if [ "$PUBLISH" -ne 1 ]; then
+if [ "$PUBLISH" -ne 1 ] && [ "$PRUNE_ONLY" -ne 1 ]; then
   echo "dry run — re-run with --publish to create the Forgejo release"
   exit 0
 fi
@@ -134,6 +147,40 @@ API="$REPO_HOST/api/v1/repos/$REPO_SLUG"
 json_field() { # stdin: JSON; $1 = JS expr over `v`; $2 = optional extra as process.argv[2]
   node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const v=JSON.parse(s);const out=eval(process.argv[1]);console.log(out===undefined||out===null?"":String(out))}catch{console.log("")}})' "$1" "${2:-}"
 }
+
+# Forgejo keeps only the current familiar release. GitHub Releases are separate
+# objects (only git refs are mirrored) and are deliberately never touched here.
+prune_forgejo_releases() {
+  [ "$PRUNE" -eq 1 ] || return 0
+  echo "== pruning old Forgejo releases (keeping v$VERSION) =="
+  page=1
+  while [ "$page" -le 50 ]; do
+    rows="$(
+      curl -fsS "$API/releases?limit=100&page=$page" -H "$AUTH" |
+        json_field 'v.map(r=>[r.id,r.tag_name].join("\t")).join("\n")'
+    )" || { echo "error: cannot list Forgejo releases" >&2; exit 1; }
+    [ -n "$rows" ] || break
+    printf '%s\n' "$rows" | while IFS="$(printf '\t')" read -r id tag; do
+      [ -n "$id" ] || continue
+      [ "$tag" = "v${VERSION}" ] && continue
+      case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) continue ;; esac
+      if [ "$PRUNE_DRY" -eq 1 ]; then
+        echo "  would delete $id $tag"
+      else
+        curl -fsS -X DELETE "$API/releases/$id" -H "$AUTH" >/dev/null || true
+        echo "  deleted $id $tag"
+      fi
+    done
+    count="$(printf '%s\n' "$rows" | wc -l | tr -d ' ')"
+    [ "$count" -lt 100 ] && break
+    page=$((page + 1))
+  done
+}
+
+if [ "$PRUNE_ONLY" -eq 1 ]; then
+  prune_forgejo_releases
+  exit 0
+fi
 
 echo "== creating (or reusing) release v$VERSION =="
 RELEASE_ID="$(
@@ -161,6 +208,7 @@ for f in $ARTIFACTS $ATTACH_FILES; do
     -H "$AUTH" -F "attachment=@$f" >/dev/null
   echo "  + $name"
 done
+prune_forgejo_releases
 echo "published: $REPO_HOST/$REPO_SLUG/releases/tag/v${VERSION}"
 echo "install:   curl -fsSL https://github.com/keima-tech/familiar-harness/raw/main/install.sh | sh"
 

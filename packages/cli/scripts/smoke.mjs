@@ -681,6 +681,11 @@ console.log("— scenario I: web ui transport —");
     "web UI: a Memory section edits the user-owned MEMORY.md",
   );
   assert(
+    appJs.includes("turn.noteCompactionPending") && appJs.includes("e.pending") &&
+      appJs.includes('frame.type === "pong"') && appJs.includes("eventRetryDelay"),
+    "web UI: idle-session delays are visible (compaction hint, WebSocket heartbeat and reconnect)",
+  );
+  assert(
     !page.includes('id="stop"') && appJs.includes("steerRunningTurn") &&
       appJs.includes('rpc("session.steer"') && appJs.includes("mobileComposer") &&
       appJs.includes("composer.phMobile"),
@@ -1596,6 +1601,20 @@ server:
     ws.addEventListener("error", () => { clearTimeout(timer); resolve(false); });
   });
   assert(wsOk, "WebSocket handshake accepts the ?token= exchange on /ws");
+  const pong = await new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?token=${encodeURIComponent(token)}`);
+    const timer = setTimeout(() => { ws.terminate(); resolve(false); }, 5_000);
+    ws.addEventListener("open", () => ws.send(JSON.stringify({ type: "ping" })));
+    ws.addEventListener("message", (event) => {
+      try {
+        if (JSON.parse(String(event.data)).type === "pong") {
+          clearTimeout(timer); ws.close(); resolve(true);
+        }
+      } catch { /* ignore */ }
+    });
+    ws.addEventListener("error", () => { clearTimeout(timer); resolve(false); });
+  });
+  assert(pong, "WebSocket heartbeat ping receives a pong");
   // Non-loopback bind without a token must fail closed.
   const unauthBind = spawn(process.execPath, [
     familiarBin, "serve", "--port", "0", "--bind", "0.0.0.0", "--print-ready",

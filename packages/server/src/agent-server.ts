@@ -125,6 +125,17 @@ const PRIVILEGED_RPC_METHODS = new Set([
   "session.delete",
 ]);
 
+/** Do not let a dead MCP child delay the first token of a user's turn. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      () => { clearTimeout(timer); resolve(undefined); },
+    );
+  });
+}
+
 /**
  * Transport-independent agent service. HTTP/WS wrappers and the CLI's
  * in-process bridge both drive this via dispatch().
@@ -168,6 +179,10 @@ export class AgentServer {
     }
     this.store = opts.store ?? new SqliteSessionStore(familiarPaths.stateDb());
     this.providers = new ProviderRegistry(this.cfg);
+    // Warm the model window cache at boot: an idle session's first turn then
+    // uses the real context window instead of the 128k fallback, avoiding a
+    // reactive context-length error and a second full prefill.
+    void this.warmModelWindows(this.cfg.default_provider);
     this.todos = new SessionTodoStore();
     this.selfImprove =
       opts.selfImprove ??
@@ -474,7 +489,9 @@ export class AgentServer {
     if (this.curatorScheduler) return this.curatorScheduler;
     this.curatorScheduler = startCuratorScheduler(this.cfg, this.curator, {
       intervalMs: tickMinutes,
-      idleSince: (): number => Date.now() - this.lastTurnAt,
+      // A background consolidation can take 60s of LLM time — never start one
+      // while a user turn is waiting for its first token.
+      idleSince: (): number => (this.activeTurns.size > 0 ? 0 : Date.now() - this.lastTurnAt),
     });
     return this.curatorScheduler;
   }
@@ -941,6 +958,9 @@ export class AgentServer {
     const nextPc: ProviderConfig = { ...updated };
     this.cfg.providers[name] = nextPc;
     this.providers.invalidate();
+    this.modelWindows.clear();
+    this.modelWarmInFlight.clear();
+    this.warmModelWindows(this.cfg.default_provider);
 
     return {
       updated: true,
@@ -2176,8 +2196,9 @@ export class AgentServer {
     params: Record<string, unknown>,
     ctx: RpcContext,
   ): Promise<{ turnId: string; steps: number; toolCalls: number; usage: Usage; aborted?: boolean }> {
-    // M5: make dynamic MCP tools visible before the first tool advertisement.
-    await this.mcpReady();
+    // M5: make dynamic MCP tools visible before the first tool advertisement,
+    // but never block a user turn behind a dead server's 30s handshake.
+    await withTimeout(this.mcpReady(), 3_000);
     const sessionId = str(params, "id");
     const text = str(params, "text");
     if (!sessionId || text === undefined || text === null || text === "") {
@@ -2243,9 +2264,10 @@ export class AgentServer {
       });
       // Budget: record this turn's tokens and warn if a threshold was crossed.
       this.recordUsage(sessionId, res.usage, events);
-      // M3: background self-review of this turn (stage-only). It must not
-      // hold the per-session turn lock — a review can take up to a minute and
-      // would reject the user's next message the whole time.
+      // M3: background self-review of this turn (stage-only). Release the turn
+      // lock first: the review can take up to a minute and must neither reject
+      // the user's next message nor skip its own active-turn guard.
+      this.activeTurns.delete(sessionId);
       if (!this.disableReview && !controller.signal.aborted) {
         void this.reviewTurn({ sessionId, session, msgCountBefore, ctx });
       }
@@ -2624,6 +2646,9 @@ export class AgentServer {
     ctx: RpcContext;
   }): Promise<void> {
     try {
+      // Background review is best-effort: skip it while a user turn is active
+      // so its 60s LLM call cannot contend with the visible turn.
+      if (this.activeTurns.size > 0) return;
       const all = this.store.getMessages(args.sessionId);
       const slice = all.slice(args.msgCountBefore);
       if (slice.length === 0) return;

@@ -122,6 +122,7 @@ const STR = {
     "turn.noteTodos": "↻ 未完了のTODOがあるため自動継続します ({0}/{1})",
     "turn.noteCeiling": "ステップ上限({0})に達しました — 続行するには「続けて」",
     "turn.noteCompaction": "コンテキストを圧縮しました（古い {0} 件を要約/削除、直近 {1} 件を保持）",
+    "turn.noteCompactionPending": "古い {0} 件を要約しています…（少し時間がかかることがあります）",
     "turn.noteCompactionForced": "プロバイダがプロンプト長を拒否したため、圧縮して再試行しました（{0} 件削除）",
     "turn.retryNow": "再実行",
     "turn.continueNow": "続けて",
@@ -778,6 +779,7 @@ const STR = {
     "turn.noteTodos": "↻ continuing automatically — TODOs still open ({0}/{1})",
     "turn.noteCeiling": "step ceiling ({0}) reached — reply “continue” to resume",
     "turn.noteCompaction": "compacted the context (summarized/dropped {0} older messages, kept the last {1})",
+    "turn.noteCompactionPending": "summarizing {0} older messages… (this can take a moment)",
     "turn.noteCompactionForced": "the provider rejected the prompt as too long — compacted and retried ({0} dropped)",
     "turn.retryNow": "retry",
     "turn.continueNow": "continue",
@@ -3621,20 +3623,42 @@ function setTurnEndLabel(text) {
 // ---------------------------------------------------------------------------
 // events (WS)
 // ---------------------------------------------------------------------------
+let eventSocket = null;
+let eventHeartbeat = null;
+let eventRetryDelay = 1500;
+let eventsConnectedOnce = false;
+let lastPongAt = 0;
+
 function connectEvents() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const suffix = serverToken ? `?token=${encodeURIComponent(serverToken)}` : "";
   const ws = new WebSocket(`${proto}://${location.host}/ws${suffix}`);
-  // error + close both fire for one failed socket — retry exactly once or the
-  // reconnects double with every failure (and every event is handled N times)
+  eventSocket = ws;
+  // error + close both fire for one failed socket — retry exactly once
   let retried = false;
   const retry = () => {
-    if (retried) return;
+    if (retried || eventSocket !== ws) return;
     retried = true;
-    setTimeout(connectEvents, 1500);
+    clearInterval(eventHeartbeat);
+    setTimeout(connectEvents, eventRetryDelay);
+    eventRetryDelay = Math.min(eventRetryDelay * 2, 15_000);
   };
   ws.addEventListener("close", retry);
   ws.addEventListener("error", retry);
+  ws.addEventListener("open", () => {
+    eventRetryDelay = 1500;
+    lastPongAt = Date.now();
+    // After an idle gap a dropped socket can hide a completed turn. Resync
+    // from the server on reconnect so messages are not lost.
+    if (eventsConnectedOnce && state.sessionId) void openSession(state.sessionId);
+    eventsConnectedOnce = true;
+    clearInterval(eventHeartbeat);
+    eventHeartbeat = setInterval(() => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - lastPongAt > 90_000) { ws.terminate(); return; }
+      ws.send(JSON.stringify({ type: "ping" }));
+    }, 30_000);
+  });
   ws.addEventListener("message", (ev) => {
     let frame;
     try {
@@ -3642,6 +3666,7 @@ function connectEvents() {
     } catch {
       return;
     }
+    if (frame.type === "pong") { lastPongAt = Date.now(); return; }
     if (frame.type !== "event") return;
     // one bad render must not break the rest of the event stream
     try {
@@ -3841,11 +3866,13 @@ function onEvent(sessionId, e) {
       break;
     case "compaction":
       appendTurnNote(
-        t(
-          e.forced ? "turn.noteCompactionForced" : "turn.noteCompaction",
-          String(e.dropped ?? 0),
-          String(e.kept ?? 0),
-        ),
+        e.pending
+          ? t("turn.noteCompactionPending", String(e.dropped ?? 0))
+          : t(
+              e.forced ? "turn.noteCompactionForced" : "turn.noteCompaction",
+              String(e.dropped ?? 0),
+              String(e.kept ?? 0),
+            ),
       );
       break;
     case "budget.warning": {

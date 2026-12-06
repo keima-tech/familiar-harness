@@ -82,6 +82,8 @@ type CompactOpts = { onEvent: (event: AgentEvent) => void; contextWindowTokens?:
  */
 export class AgentRunner {
   private readonly tools: ToolRegistry;
+  /** In-process cache of compaction summaries, keyed by the dropped messages. */
+  private readonly compactionNotes = new Map<string, string>();
   /** M5: lifecycle hooks (may be undefined) */
   private readonly hooks?: import("../hooks/index.js").HookRunner;
 
@@ -826,10 +828,22 @@ export class AgentRunner {
     const dropped = mid.length;
     if (dropped <= 0) return history;
 
-    let noteText: string | undefined;
-    let summarized = false;
-    if (this.cfg.context.compaction?.mode !== "drop") {
+    // Compaction is ephemeral, so the same history is summarized again on
+    // every step/turn. Cache the note in-process and tell the UI while the aux
+    // model is working — otherwise the first token looks like dead air.
+    const cacheKey = `${session.id}:${mid.map((m) => m.id).join(",")}`;
+    let noteText: string | undefined = this.compactionNotes.get(cacheKey);
+    let summarized = noteText !== undefined;
+    if (noteText === undefined && this.cfg.context.compaction?.mode !== "drop") {
+      opts.onEvent({
+        type: "compaction", dropped, kept: 0, pending: true,
+        ...(force ? { forced: true } : {}),
+      });
       noteText = await this.summarizeCompaction(mid, session);
+      if (noteText !== undefined) {
+        if (this.compactionNotes.size >= 20) this.compactionNotes.delete(this.compactionNotes.keys().next().value!);
+        this.compactionNotes.set(cacheKey, noteText);
+      }
       summarized = noteText !== undefined;
     }
 

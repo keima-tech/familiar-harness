@@ -397,6 +397,17 @@ export function startHttpTransport(
         clients.add(ws);
         ws.on("close", () => clients.delete(ws));
         ws.on("error", () => clients.delete(ws));
+        // Application-level heartbeat: proxies/NAT drop idle sockets, and a
+        // browser cannot hear that the turn finished if events go nowhere.
+        ws.on("message", (data) => {
+          try {
+            if ((JSON.parse(String(data)) as { type?: string }).type === "ping") {
+              ws.send(JSON.stringify({ type: "pong" }));
+            }
+          } catch {
+            /* ignore malformed frames */
+          }
+        });
         ws.send(JSON.stringify({ type: "hello", protocol: "familiar/1" }));
       });
     } else {

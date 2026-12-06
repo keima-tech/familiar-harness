@@ -16,7 +16,7 @@
     "clean": "tsc -b . --clean"
   },
   "dependencies": {
-    "@familiar/protocol": "0.1.0",
+    "@familiar/protocol": "0.1.1",
     "yaml": "^2.6.0"
   },
   "license": "MIT",

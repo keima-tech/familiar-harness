@@ -16,8 +16,8 @@
     "clean": "tsc -b . --clean"
   },
   "dependencies": {
-    "@familiar/core": "0.1.0",
-    "@familiar/protocol": "0.1.0",
+    "@familiar/core": "0.1.1",
+    "@familiar/protocol": "0.1.1",
     "ws": "^8.18.0"
   },
   "license": "MIT",

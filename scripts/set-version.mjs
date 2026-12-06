@@ -25,14 +25,30 @@ for (const entry of fs.readdirSync(workspaces, { withFileTypes: true })) {
 
 let from = "";
 let changed = 0;
+const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+function bumpInternalDeps(bag) {
+  let touched = false;
+  if (!bag) return touched;
+  for (const name of Object.keys(bag)) {
+    if (name.startsWith("@familiar/") && bag[name] !== next) {
+      bag[name] = next;
+      touched = true;
+    }
+  }
+  return touched;
+}
+
 for (const file of files) {
   const abs = path.join(root, file);
   const pkg = JSON.parse(fs.readFileSync(abs, "utf8"));
   from ||= pkg.version ?? "";
-  if (pkg.version === next) continue;
-  pkg.version = next;
-  fs.writeFileSync(abs, JSON.stringify(pkg, null, 2) + "\n");
-  changed++;
+  let touched = false;
+  if (pkg.version !== next) { pkg.version = next; touched = true; }
+  for (const section of DEP_SECTIONS) touched = bumpInternalDeps(pkg[section]) || touched;
+  if (touched) {
+    fs.writeFileSync(abs, JSON.stringify(pkg, null, 2) + "\n");
+    changed++;
+  }
 }
 
 const lockFile = path.join(root, "package-lock.json");
@@ -53,6 +69,12 @@ if (fs.existsSync(lockFile)) {
       lock.packages[key].version = next;
       lockChanged = true;
     }
+  }
+  // Workspace dependency ranges in the lockfile must follow the bump too, or
+  // `npm ci` in a staged release tree tries to fetch a non-existent package.
+  for (const entry of Object.values(lock.packages ?? {})) {
+    if (!entry || typeof entry !== "object") continue;
+    for (const section of DEP_SECTIONS) lockChanged = bumpInternalDeps(entry[section]) || lockChanged;
   }
   if (lockChanged) {
     fs.writeFileSync(lockFile, JSON.stringify(lock, null, 2) + "\n");

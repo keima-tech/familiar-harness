@@ -14,9 +14,9 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
-    "@familiar/core": "0.1.0",
-    "@familiar/protocol": "0.1.0",
-    "@familiar/server": "0.1.0"
+    "@familiar/core": "0.1.1",
+    "@familiar/protocol": "0.1.1",
+    "@familiar/server": "0.1.1"
   },
   "license": "MIT",
   "repository": {

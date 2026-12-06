@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.1.1 (2026-12-06)
+
+- **Faster first reply in idle sessions.** Waiting on MCP discovery is capped,
+  context-summary work is cached and reported in the transcript, and model
+  context windows are warmed up front — so a long-running session no longer
+  goes quiet before the first token.
+- **More reliable live updates.** The web UI now heartbeats its event stream
+  and reconnects with backoff, resynchronizing from the server so a completed
+  reply is never left unseen.
+- **Background maintenance no longer competes** with an active turn for model
+  time.
+- **Release tooling** keeps only the newest artifact set on the internal mirror
+  while the public release history retains every version.
+
 ## v0.1.0 (2026-11-27)
 
 - **Three frontends, one core.** Terminal UI, web UI (`familiar serve`) and an

@@ -1024,6 +1024,40 @@ try {
     JSON.stringify(uiPolish),
   );
 
+  const screenshotFlow = await evaluate(`(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const realRpc = window.rpc;
+    const sent = [];
+    window.rpc = (method, params) => {
+      if (method === 'ui.screenshot.result') { sent.push(params); return Promise.resolve({ ok: true }); }
+      return realRpc(method, params);
+    };
+    try {
+      const hasBridge = typeof window.familiarDesktop?.captureScreenshot === 'function';
+      onEvent('', { type: 'screenshot.request', requestId: 'capture-e2e-1' });
+      for (let i = 0; i < 50 && sent.length === 0; i++) await sleep(100);
+      const result = sent[0];
+      const png = result?.dataBase64
+        ? Uint8Array.from(atob(result.dataBase64), (c) => c.charCodeAt(0)).subarray(0, 4)
+        : new Uint8Array();
+      return {
+        hasBridge,
+        sent: sent.length,
+        id: result?.requestId,
+        isPng: Array.from(png).join(',') === '137,80,78,71',
+        error: result?.error ?? '',
+      };
+    } finally {
+      window.rpc = realRpc;
+    }
+  })()`);
+  check(
+    screenshotFlow?.hasBridge === true && screenshotFlow?.sent === 1 &&
+      screenshotFlow?.id === 'capture-e2e-1' && screenshotFlow?.isPng === true,
+    "agent screenshot request is captured locally and returned as PNG",
+    JSON.stringify(screenshotFlow),
+  );
+
   const picker = await evaluate(`(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const realRpc = window.rpc;

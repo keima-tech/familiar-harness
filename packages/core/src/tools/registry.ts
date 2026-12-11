@@ -42,6 +42,8 @@ export interface ToolOutput {
   isError?: boolean;
   /** Optional unified-diff text (edit/write) shown as a colored block in the GUI. */
   diff?: string;
+  /** Optional image produced by a tool (e.g. a UI screenshot). */
+  image?: { dataBase64: string; mediaType: string; name?: string };
   /**
    * Reversible file mutations this call performed (write/edit). The turn loop
    * collects them so `/undo` can restore the previous state. `before === null`

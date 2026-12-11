@@ -690,7 +690,9 @@ console.log("— scenario I: web ui transport —");
     appJs.includes("msg.copyUser") && appJs.includes("button.user-copy") &&
       appJs.includes("msg-in") && appCss.includes("msg-float-in") &&
       appJs.includes("stepLightbox") && appJs.includes("lightbox.prev") &&
-      appJs.includes("models.length === 0"),
+      appJs.includes("models.length === 0") &&
+      appJs.includes("captureScreenshot") && appJs.includes("screenshot.request") &&
+      appJs.includes("tool-img"),
     "web UI: user copy button, send animation, image gallery and available-only models are wired",
   );
   assert(

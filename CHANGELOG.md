@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.3 (2026-12-11)
+
+- The agent can now capture the Familiar desktop window while working on UI
+  tasks, then view the PNG as a thumbnail in the transcript. Several captures
+  share the same ◀ ▶ gallery. This works only in the local desktop app; browser
+  or SSH-only sessions get a clear error instead.
+
 ## v0.1.2 (2026-12-11)
 
 - Your own messages now have a copy button, and newly sent messages float in

@@ -123,6 +123,8 @@ export const RPC_METHODS = [
   "fs.delete",
   "curator.run",
   "mcp.status",
+  "ui.screenshot",
+  "ui.screenshot.result",
   "mcp.servers.set",
   "mcp.servers.delete",
   "permissions.websearch.set",

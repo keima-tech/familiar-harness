@@ -3412,8 +3412,24 @@ function firstArgPreview(argsText) {
   return argsText.replace(/\s+/g, " ").trim().slice(0, 72);
 }
 
-function completeToolCard(entry, content, isError, diff) {
+function completeToolCard(entry, content, isError, diff, image) {
   if (!entry || !entry.resultEl) return;
+  if (image?.dataBase64 && entry.bodyEl && !entry.bodyEl.querySelector(".tool-img")) {
+    const img = document.createElement("img");
+    img.className = "msg-img tool-img";
+    img.dataset.shotSrc = `data:${image.mediaType};base64,${image.dataBase64}`;
+    img.src = img.dataset.shotSrc;
+    img.alt = image.name ?? "screenshot";
+    img.title = image.name ?? "screenshot";
+    img.addEventListener("click", () => {
+      const nodes = [...document.querySelectorAll("#transcript .tool-img")];
+      openLightbox(
+        nodes.map((n) => ({ src: n.dataset.shotSrc, alt: n.alt })),
+        nodes.indexOf(img),
+      );
+    });
+    entry.bodyEl.appendChild(img);
+  }
   if (diff && entry.bodyEl && !entry.bodyEl.querySelector(".tc-diff")) {
     entry.bodyEl.insertAdjacentHTML("afterbegin", diffHtml(diff));
   }
@@ -3732,6 +3748,18 @@ function onEvent(sessionId, e) {
     }
     return;
   }
+  if (sessionId === "" && e.type === "screenshot.request") {
+    const respond = (result) => void rpc("ui.screenshot.result", result).catch(() => {});
+    if (remoteBoot.isRemote || typeof window.familiarDesktop?.captureScreenshot !== "function") {
+      respond({ requestId: e.requestId, error: "screenshots are only available in the local desktop app" });
+      return;
+    }
+    void window.familiarDesktop.captureScreenshot().then(
+      (dataBase64) => respond({ requestId: e.requestId, dataBase64 }),
+      (err) => respond({ requestId: e.requestId, error: String(err?.message ?? err) }),
+    );
+    return;
+  }
   // was this turn started from here? a turn another client owns must not offer
   // "retry" later (state.lastUserText would belong to a different request)
   const oursTurn = state.busySessionId === sessionId;
@@ -3811,7 +3839,7 @@ function onEvent(sessionId, e) {
       if (idx < 0) idx = state.pendingToolCards.length > 0 ? 0 : -1;
       const entry = idx >= 0 ? state.pendingToolCards.splice(idx, 1)[0] : null;
       if (entry) {
-        completeToolCard(entry, e.content ?? "", e.isError === true, e.diff);
+        completeToolCard(entry, e.content ?? "", e.isError === true, e.diff, e.image);
       }
       break;
     }

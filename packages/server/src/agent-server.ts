@@ -235,6 +235,7 @@ export class AgentServer {
           yolo: args.yolo,
         }),
     });
+    this.registerScreenshotTool();
     this.disableReview = opts.disableReview === true;
   }
 
@@ -270,6 +271,72 @@ export class AgentServer {
   cronScheduler?: CronScheduler;
 
   /** MCP discovery (memoized); resolves after dynamic tools are registered. */
+  /** Pending screenshot requests from the agent, answered by the local UI. */
+  private readonly screenshotRequests = new Map<
+    string,
+    { resolve: (data: string) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }
+  >();
+
+  private requestScreenshot(): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const requestId = crypto.randomUUID();
+      const timer = setTimeout(() => {
+        this.screenshotRequests.delete(requestId);
+        reject(new Error("screenshot timed out — open Familiar in the desktop app to capture the UI"));
+      }, 30_000);
+      this.screenshotRequests.set(requestId, { resolve, reject, timer });
+      this.broadcastHook?.("", { type: "screenshot.request", requestId });
+    });
+  }
+
+  private screenshotResult(params: Record<string, unknown>): Record<string, unknown> {
+    const requestId = str(params, "requestId");
+    const pending = requestId ? this.screenshotRequests.get(requestId) : undefined;
+    if (!pending || !requestId) {
+      throw new RpcError(RPC_ERROR_INVALID_PARAMS, "unknown screenshot request");
+    }
+    this.screenshotRequests.delete(requestId);
+    clearTimeout(pending.timer);
+    const error = str(params, "error");
+    if (error) pending.reject(new Error(error));
+    else pending.resolve(str(params, "dataBase64") ?? "");
+    return { ok: true };
+  }
+
+  /** Register the screenshot tool on the runner (keeps core UI-independent). */
+  private registerScreenshotTool(): void {
+    const server = this;
+    const tool: Tool = {
+      name: "ui.screenshot",
+      description:
+        "Capture the current Familiar desktop window as a PNG to verify UI work. " +
+        "Only works when the desktop app is open; browser-only sessions return an error.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      read_only: true,
+      async execute(_args, ctx) {
+        const dataBase64 = await server.requestScreenshot();
+        const buf = Buffer.from(dataBase64, "base64");
+        if (buf.length < 8 || buf.subarray(0, 4).toString("hex") !== "89504e47") {
+          return { content: "screenshot was not a PNG", isError: true };
+        }
+        if (buf.length > 20 * 1024 * 1024) {
+          return { content: "screenshot is too large (max 20MB)", isError: true };
+        }
+        const bucket = (ctx.sessionId ? ctx.sessionId.slice(0, 8) : "adhoc").replace(/[^A-Za-z0-9_-]/g, "_") || "adhoc";
+        const dir = path.join(server.cfg.homeDir || familiarPaths.home(), ".familiar", "uploads", bucket, "screenshots");
+        fs.mkdirSync(dir, { recursive: true });
+        const name = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}.png`;
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, buf, { mode: 0o600 });
+        return {
+          content: `Screenshot saved: ${file}`,
+          image: { dataBase64, mediaType: "image/png", name },
+        };
+      },
+    };
+    this.runner.registerExtraTools([tool]);
+  }
+
   mcpReady(): Promise<void> {
     if (!this.mcp) return Promise.resolve();
     this.mcpDiscover ??= this.mcp
@@ -788,6 +855,10 @@ export class AgentServer {
         return { ok: await this.sshConnections.disconnect() };
       case "conn.status":
         return { current: this.sshConnections.status() };
+      case "ui.screenshot":
+        return this.requestScreenshot();
+      case "ui.screenshot.result":
+        return this.screenshotResult(params);
       case "mcp.status": {
         // with a session: proxy sessions report the ssh host's servers instead
         const sessionId = str(params, "session");

@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("familiarDesktop", {
   },
   /** Write text to the OS clipboard (code-block copy on plain-http pages). */
   writeClipboard: (text) => ipcRenderer.invoke("app:clipboard", String(text ?? "")),
+  /** PNG (base64) of the local Familiar window, for the agent's UI checks. */
+  captureScreenshot: () => ipcRenderer.invoke("app:captureScreenshot"),
   /** Native desktop notification (turn finished / approval needed). */
   notify: (payload) => ipcRenderer.send("app:notify", payload),
   /** Open a file with the OS default application (file preview fallback). */

@@ -529,6 +529,7 @@ export class AgentRunner {
             isError,
           );
           const diff = output.diff && output.diff !== "" ? output.diff : undefined;
+          const image = output.image;
           await this.hooks?.run("post_tool_use", {
             event: "post_tool_use",
             sessionId: session.id,
@@ -548,7 +549,7 @@ export class AgentRunner {
             toolCallId: call.id,
             content: resultContent,
             createdAt: Date.now(),
-            meta: { isError, durationMs, ...(diff ? { diff } : {}) },
+            meta: { isError, durationMs, ...(diff ? { diff } : {}), ...(image ? { image } : {}) },
           };
           this.store.appendMessage(session.id, resultMsg);
           opts.onEvent({
@@ -559,6 +560,7 @@ export class AgentRunner {
             isError,
             durationMs,
             ...(diff ? { diff } : {}),
+            ...(image ? { image } : {}),
           });
         };
         // M5: subagent parallelization — one assistant message with several

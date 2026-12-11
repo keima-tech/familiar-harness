@@ -77,6 +77,12 @@ them with its file tools. A `.zip` does not need to be extracted: the agent uses
 In the TUI: `Ctrl+P` command palette, `/models` provider/model picker, `Tab`
 permission-mode toggle, `Esc` stop, `/help` for everything else.
 
+When you ask the agent to build or change a screen, it can capture the local
+desktop window with `ui.screenshot` and attach the PNG to its answer so you can
+see what it checked. Multiple captures share the ◀ ▶ image gallery. This is
+available only in the desktop app — a browser-only or SSH session returns a
+clear "screenshots are only available in the local desktop app" error.
+
 ## 3. Settings tour
 
 Open the gear icon in the top bar. The left rail groups settings by task.

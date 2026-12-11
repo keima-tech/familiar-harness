@@ -311,6 +311,16 @@ ipcMain.handle("app:clipboard", (_ev, text) => {
   return true;
 });
 
+// Capture the visible Familiar window for the agent's `ui.screenshot` tool.
+// Local UI only: a remote (SSH) page runs on another host and must never be
+// able to read the operator's screen through this bridge.
+ipcMain.handle("app:captureScreenshot", async (ev) => {
+  requireLocal(ev, "screenshots");
+  if (!mainWindow || mainWindow.isDestroyed()) throw new Error("no Familiar window");
+  const image = await mainWindow.webContents.capturePage();
+  return image.toPNG().toString("base64");
+});
+
 // open a file with the OS default application (GUI file viewer: 外部アプリで開く)
 ipcMain.handle("shell:openPath", async (ev, target) => {
   requireLocal(ev, "opening local files");

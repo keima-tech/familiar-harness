@@ -23,6 +23,15 @@ export type AgentEvent =
       durationMs: number;
       /** unified-diff text for edit/write results (GUI colored diff) */
       diff?: string;
+      /** image attached to a tool result (UI screenshots) */
+      image?: { dataBase64: string; mediaType: string; name?: string };
+    }
+  | { type: "screenshot.request"; requestId: string }
+  | {
+      type: "screenshot.response";
+      requestId: string;
+      dataBase64?: string;
+      error?: string;
     }
   /**
    * The turn crossed a step window (or was nudged about open TODOs) and keeps

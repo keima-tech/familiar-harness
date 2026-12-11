@@ -329,6 +329,9 @@ const STR = {
     "mp.manage": "モデルを管理",
     "mp.unreachable": "一覧取得失敗",
     "msg.copy": "回答をコピー",
+    "msg.copyUser": "この依頼をコピー",
+    "lightbox.prev": "前の画像",
+    "lightbox.next": "次の画像",
     "msg.thinking": "思考",
     "send.enter": "送信 (Enter)",
     "send.ctrlEnter": "送信 (Ctrl+Enter)",
@@ -986,6 +989,9 @@ const STR = {
     "mp.manage": "Manage models",
     "mp.unreachable": "unreachable",
     "msg.copy": "Copy answer",
+    "msg.copyUser": "Copy this request",
+    "lightbox.prev": "Previous image",
+    "lightbox.next": "Next image",
     "msg.thinking": "Thinking",
     "send.enter": "send (Enter)",
     "send.ctrlEnter": "send (Ctrl+Enter)",
@@ -2915,6 +2921,7 @@ function appendMessage(role, content, toolCalls, opts = {}) {
   const tr = $("#transcript");
   const div = document.createElement("div");
   div.className = `msg ${role}`;
+  if (opts.animate === true) div.classList.add("msg-in");
   div.innerHTML = `<div class="bubble"></div>`;
   const bubble = div.querySelector(".bubble");
   if (role === "assistant") {
@@ -2935,9 +2942,11 @@ function appendMessage(role, content, toolCalls, opts = {}) {
     if (imgs.length > 0) {
       const grid = document.createElement("div");
       grid.className = "msg-images";
-      for (const a of imgs) {
-        grid.appendChild(imageThumb(a));
-      }
+      const gallery = imgs.map((a) => ({
+        src: `data:${a.media_type};base64,${a.data}`,
+        alt: a.name ?? "attachment",
+      }));
+      imgs.forEach((a, i) => grid.appendChild(imageThumb(a, gallery, i)));
       bubble.appendChild(grid);
       if (content) {
         const txt = document.createElement("div");
@@ -2948,6 +2957,12 @@ function appendMessage(role, content, toolCalls, opts = {}) {
     } else {
       bubble.textContent = content ?? "";
     }
+    if (String(content ?? "") !== "") {
+      const foot = document.createElement("div");
+      foot.className = "msg-foot user-foot";
+      foot.innerHTML = `<button type="button" class="mf-copy user-copy" title="${esc(t("msg.copyUser"))}">⧉</button>`;
+      div.appendChild(foot);
+    }
   }
   void toolCalls;
   tr.appendChild(div);
@@ -2955,20 +2970,49 @@ function appendMessage(role, content, toolCalls, opts = {}) {
   return bubble;
 }
 
-/** A clickable attachment thumbnail (opens the lightbox). */
-function imageThumb(a) {
+/** Lightbox state shared by attachments and (later) tool-produced images. */
+let galleryItems = [];
+let galleryIndex = 0;
+
+function renderLightbox() {
+  const overlay = $("#img-overlay");
+  const big = $("#img-overlay-img");
+  if (!overlay || !big) return;
+  const item = galleryItems[galleryIndex];
+  if (!item) return;
+  big.src = item.src;
+  big.alt = item.alt ?? "";
+  $("#img-count").textContent = galleryItems.length > 1
+    ? `${galleryIndex + 1} / ${galleryItems.length}` : "";
+  $("#img-prev").hidden = galleryItems.length < 2;
+  $("#img-next").hidden = galleryItems.length < 2;
+}
+
+function openLightbox(items, index = 0) {
+  if (!items?.length) return;
+  galleryItems = items;
+  galleryIndex = Math.max(0, Math.min(index, items.length - 1));
+  renderLightbox();
+  $("#img-overlay").hidden = false;
+}
+
+function stepLightbox(delta) {
+  if (galleryItems.length < 2) return;
+  galleryIndex = (galleryIndex + delta + galleryItems.length) % galleryItems.length;
+  renderLightbox();
+}
+
+/** A clickable attachment thumbnail (opens the lightbox with its siblings). */
+function imageThumb(a, items, index) {
+  const src = `data:${a.media_type};base64,${a.data}`;
   const img = document.createElement("img");
   img.className = "msg-img";
-  img.src = `data:${a.media_type};base64,${a.data}`;
+  img.src = src;
   img.alt = a.name ?? "attachment";
   img.title = a.name ?? "";
-  img.addEventListener("click", () => {
-    const overlay = $("#img-overlay");
-    const big = $("#img-overlay-img");
-    if (!overlay || !big) return;
-    big.src = img.src;
-    overlay.hidden = false;
-  });
+  const gallery = items ?? [{ src, alt: img.alt }];
+  const at = index ?? 0;
+  img.addEventListener("click", () => openLightbox(gallery, at));
   return img;
 }
 
@@ -7393,14 +7437,17 @@ function renderModelChip() {
 // model picker popover — searchable list grouped by provider (OpenCode-style)
 // ---------------------------------------------------------------------------
 let mpFilterBound = false;
+let mpOpenGen = 0;
 
 async function openModelPopover() {
   const pop = $("#model-pop");
   if (!pop.hidden) {
     pop.hidden = true;
+    mpOpenGen += 1;
     return;
   }
   closeAllPops();
+  const gen = ++mpOpenGen;
   if (!(await ensureNsConfig())) return;
   const list = $("#mp-list");
   list.innerHTML = "";
@@ -7410,13 +7457,12 @@ async function openModelPopover() {
     model: state.draft.model || state.currentSession?.model || "",
   };
   const names = usableProviderNames();
-  const addNote = (box) => {
-    const note = document.createElement("div");
-    note.className = "mp-note";
-    note.textContent = t("mp.unreachable");
-    box.appendChild(note);
-    applyMpFilter();
-  };
+  // Only providers that actually answer with models are shown. A slow or
+  // unreachable server must not stall the popover or leave an empty group.
+  const listModels = (name) => Promise.race([
+    rpc("models.list", { provider: name }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 2_500)),
+  ]);
   for (const name of names) {
     const box = document.createElement("div");
     box.className = "mp-grp";
@@ -7424,16 +7470,17 @@ async function openModelPopover() {
     const known = providerKnown(name, pc.base_url, pc.kind);
     box.innerHTML = `<div class="mp-group">${providerTile(name, known?.color ?? "#8a8a94", pc.base_url, pc.kind)}<span>${esc(name)}</span></div>`;
     list.appendChild(box);
-    // progressive: fill the group as soon as this provider answers
-    rpc("models.list", { provider: name })
+    listModels(name)
       .then((res) => {
-        if (res.error) addNote(box);
-        else {
-          for (const m of res.models ?? []) mpRow(box, name, m.id, cur, m.contextTokens);
-          applyMpFilter();
-        }
+        if (gen !== mpOpenGen || pop.hidden) return;
+        const models = res?.error ? [] : (res?.models ?? []);
+        if (models.length === 0) { box.remove(); return; }
+        for (const m of models) mpRow(box, name, m.id, cur, m.contextTokens);
+        applyMpFilter();
       })
-      .catch(() => addNote(box));
+      .catch(() => {
+        if (gen === mpOpenGen && !pop.hidden) box.remove();
+      });
   }
   if (!mpFilterBound) {
     mpFilterBound = true;
@@ -8221,7 +8268,7 @@ async function send() {
 /** Steering: while a turn runs, a new instruction is injected into it so the
  *  model reads it at the next step (no abort, no wait for the turn to end). */
 async function steerRunningTurn(text, atts) {
-  const bubble = appendMessage("user", text, null, { attachments: atts });
+  const bubble = appendMessage("user", text, null, { attachments: atts, animate: true });
   bubble.closest(".msg")?.setAttribute("data-opt", "1");
   try {
     await rpc("session.steer", {
@@ -8411,7 +8458,7 @@ async function sendTurn(text, atts) {
       if (state.currentSession?.id !== id) await openSession(id);
     }
     state.busySessionId = id;
-    const bubble = appendMessage("user", text, null, { attachments: atts });
+    const bubble = appendMessage("user", text, null, { attachments: atts, animate: true });
     bubble.closest(".msg")?.setAttribute("data-opt", "1");
     showPendingBubble(id);
     state.pendingAttachments = [];
@@ -8972,10 +9019,13 @@ function boot() {
       void attachFiles(imgs);
     }
   });
-  $("#img-overlay").addEventListener("click", () => {
+  $("#img-overlay").addEventListener("click", (ev) => {
+    if (ev.target instanceof Element && ev.target.closest(".lb-nav")) return;
     $("#img-overlay").hidden = true;
     $("#img-overlay-img").src = "";
   });
+  $("#img-prev").addEventListener("click", (ev) => { ev.stopPropagation(); stepLightbox(-1); });
+  $("#img-next").addEventListener("click", (ev) => { ev.stopPropagation(); stepLightbox(1); });
 
   $("#session-filter").addEventListener("input", () => renderSessions());
   $("#fold-all-btn")?.addEventListener("click", () => toggleAllFolds());
@@ -9130,6 +9180,23 @@ function boot() {
   // re-renders all work without per-render wiring.
   document.addEventListener("click", (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
+    const userCopy = target?.closest("button.user-copy");
+    if (userCopy) {
+      const msg = userCopy.closest(".msg.user");
+      const text = msg?.querySelector(".msg-text")?.textContent ??
+        msg?.querySelector(".bubble")?.textContent ?? "";
+      void copyText(text).then((ok) => {
+        userCopy.textContent = ok ? "✓" : "✕";
+        userCopy.classList.toggle("copied", ok);
+        userCopy.classList.toggle("copy-fail", !ok);
+        if (!ok) toast(t("msg.copyFailed"), "err");
+        setTimeout(() => {
+          userCopy.textContent = "⧉";
+          userCopy.classList.remove("copied", "copy-fail");
+        }, 1200);
+      });
+      return;
+    }
     const copyBtn = target?.closest("button.code-copy");
     if (copyBtn) {
       const code = copyBtn.closest(".codeblock")?.querySelector("pre code");
@@ -9174,6 +9241,11 @@ function boot() {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
       ev.preventDefault();
       toggleSearch(true);
+      return;
+    }
+    if (!$("#img-overlay").hidden && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+      ev.preventDefault();
+      stepLightbox(ev.key === "ArrowLeft" ? -1 : 1);
       return;
     }
     if (ev.key === "Escape") {

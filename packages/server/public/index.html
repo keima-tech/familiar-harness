@@ -302,7 +302,14 @@
   </div>
   <div id="file-submenu" class="pop ctx" hidden></div>
   <input id="file-attach" type="file" multiple hidden />
-  <div id="img-overlay" hidden><img id="img-overlay-img" alt="" /></div>
+  <div id="img-overlay" hidden>
+    <div class="lightbox-wrap">
+      <button type="button" id="img-prev" class="lb-nav" data-i18n-title="lightbox.prev" title="前の画像">◀</button>
+      <img id="img-overlay-img" alt="" />
+      <button type="button" id="img-next" class="lb-nav" data-i18n-title="lightbox.next" title="次の画像">▶</button>
+      <div id="img-count" class="lb-count"></div>
+    </div>
+  </div>
   <div id="toasts"></div>
   <script src="/app.js"></script>
 </body>

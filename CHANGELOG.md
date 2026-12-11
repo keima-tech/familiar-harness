@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.2 (2026-12-11)
+
+- Your own messages now have a copy button, and newly sent messages float in
+  gently instead of appearing instantly.
+- The image viewer supports ◀ ▶ buttons and arrow keys when several images are
+  attached.
+- The model picker lists only providers that actually answered with models;
+  unreachable endpoints no longer leave empty groups behind.
+
 ## v0.1.1 (2026-12-06)
 
 - **Faster first reply in idle sessions.** Waiting on MCP discovery is capped,

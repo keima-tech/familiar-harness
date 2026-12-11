@@ -975,14 +975,68 @@ try {
     JSON.stringify(memoryUi),
   );
 
+  const uiPolish = await evaluate(`(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const probe = appendMessage('user', 'copy probe', null, { animate: true });
+    const probeMsg = probe.closest('.msg');
+    const copyBtn = probeMsg?.querySelector('.user-copy');
+    const copyTitle = copyBtn?.title ?? '';
+    const animated = probeMsg?.classList.contains('msg-in') === true;
+    probeMsg?.remove();
+    const px = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+    openLightbox([{ src: px, alt: 'one' }, { src: px, alt: 'two' }], 0);
+    const c1 = document.querySelector('#img-count').textContent;
+    document.querySelector('#img-next').click();
+    const c2 = document.querySelector('#img-count').textContent;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    const c3 = document.querySelector('#img-count').textContent;
+    const overlayOpen = !document.querySelector('#img-overlay').hidden;
+    document.querySelector('#img-overlay').hidden = true;
+    const realRpc = window.rpc;
+    let answered = false;
+    window.rpc = (method, params) => {
+      if (method === 'models.list') {
+        const ok = answered; answered = true;
+        return Promise.resolve(ok
+          ? { provider: params.provider, models: [], error: 'offline' }
+          : { provider: params.provider, models: [{ id: 'available-model' }] });
+      }
+      return realRpc(method, params);
+    };
+    try {
+      await openModelPopover();
+      await sleep(400);
+      const groups = [...document.querySelectorAll('#mp-list .mp-grp')];
+      const emptyGroups = groups.filter((g) => !g.querySelector('.mp-row')).length;
+      const rows = document.querySelectorAll('#mp-list .mp-row').length;
+      document.querySelector('#model-pop').hidden = true;
+      return { copyBtn: !!copyBtn, copyTitle, animated, c1, c2, c3, overlayOpen, groups: groups.length, emptyGroups, rows };
+    } finally {
+      window.rpc = realRpc;
+    }
+  })()`);
+  check(
+    uiPolish?.copyBtn === true && uiPolish?.animated === true &&
+      /コピー|Copy/i.test(uiPolish.copyTitle) &&
+      uiPolish?.c1 === '1 / 2' && uiPolish?.c2 === '2 / 2' && uiPolish?.c3 === '1 / 2' &&
+      uiPolish?.overlayOpen === true && uiPolish?.rows === 1 && uiPolish?.emptyGroups === 0,
+    "user copy button, gallery arrows and available-only model picker work",
+    JSON.stringify(uiPolish),
+  );
+
   const picker = await evaluate(`(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const realRpc = window.rpc;
+    window.rpc = (method, params) => method === 'models.list'
+      ? Promise.resolve({ provider: params.provider, models: [{ id: 'brand-probe' }] })
+      : realRpc(method, params);
     closeSettingsModal();
     state.draft.provider = "my-openai";
     state.draft.model = "mock-fast";
     renderModelChip();
     document.querySelector("#model-chip").click();
-    for (let i = 0; i < 50 && !document.querySelector("#model-pop .mp-group"); i++) await sleep(100);
+    for (let i = 0; i < 50 && (document.querySelectorAll("#model-pop .mp-row").length < 2 ||
+        !document.querySelector("#model-pop .mp-group")); i++) await sleep(100);
     const groups = [...document.querySelectorAll("#model-pop .mp-group")];
     const groupByName = (name) => groups.find((group) => group.querySelector(":scope > span:last-child")?.textContent === name);
     const knownGroup = groupByName("my-openai");
@@ -1010,6 +1064,7 @@ try {
     result.saved = saved?.updated === true;
     result.refreshedSvg = refreshedChip?.querySelectorAll(".plogo svg").length ?? -1;
     result.refreshedText = refreshedChip?.textContent ?? "";
+    window.rpc = realRpc;
     return result;
   })()`);
   check(

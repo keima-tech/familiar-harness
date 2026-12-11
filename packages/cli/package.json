@@ -1,6 +1,6 @@
 {
   "name": "@familiar/cli",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "familiar command line (headless run, chat REPL, serve)",
   "type": "module",
   "main": "dist/familiar.js",
@@ -14,9 +14,9 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
-    "@familiar/core": "0.1.1",
-    "@familiar/protocol": "0.1.1",
-    "@familiar/server": "0.1.1"
+    "@familiar/core": "0.1.2",
+    "@familiar/protocol": "0.1.2",
+    "@familiar/server": "0.1.2"
   },
   "license": "MIT",
   "repository": {

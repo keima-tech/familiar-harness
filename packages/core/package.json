@@ -1,6 +1,6 @@
 {
   "name": "@familiar/core",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Agent core: loop, providers, tools, session store, config",
   "type": "module",
   "main": "dist/index.js",
@@ -16,7 +16,7 @@
     "clean": "tsc -b . --clean"
   },
   "dependencies": {
-    "@familiar/protocol": "0.1.1",
+    "@familiar/protocol": "0.1.2",
     "yaml": "^2.6.0"
   },
   "license": "MIT",

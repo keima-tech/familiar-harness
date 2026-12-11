@@ -1,6 +1,6 @@
 {
   "name": "@familiar/server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "AgentServer dispatch layer + HTTP/WebSocket transport",
   "type": "module",
   "main": "dist/index.js",
@@ -16,8 +16,8 @@
     "clean": "tsc -b . --clean"
   },
   "dependencies": {
-    "@familiar/core": "0.1.1",
-    "@familiar/protocol": "0.1.1",
+    "@familiar/core": "0.1.2",
+    "@familiar/protocol": "0.1.2",
     "ws": "^8.18.0"
   },
   "license": "MIT",

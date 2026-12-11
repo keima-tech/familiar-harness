@@ -685,6 +685,14 @@ console.log("— scenario I: web ui transport —");
       appJs.includes('frame.type === "pong"') && appJs.includes("eventRetryDelay"),
     "web UI: idle-session delays are visible (compaction hint, WebSocket heartbeat and reconnect)",
   );
+  const appCss = fs.readFileSync(path.join(repoRoot, "packages/server/public/app.css"), "utf8");
+  assert(
+    appJs.includes("msg.copyUser") && appJs.includes("button.user-copy") &&
+      appJs.includes("msg-in") && appCss.includes("msg-float-in") &&
+      appJs.includes("stepLightbox") && appJs.includes("lightbox.prev") &&
+      appJs.includes("models.length === 0"),
+    "web UI: user copy button, send animation, image gallery and available-only models are wired",
+  );
   assert(
     !page.includes('id="stop"') && appJs.includes("steerRunningTurn") &&
       appJs.includes('rpc("session.steer"') && appJs.includes("mobileComposer") &&

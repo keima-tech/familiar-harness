@@ -12,6 +12,7 @@
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fitWordmark, visibleWidth, wordmarkRows } from "../dist/ui/tui.js";
@@ -696,6 +697,17 @@ console.log("— scenario I: web ui transport —");
     "web UI: user copy button, send animation, image gallery and available-only models are wired",
   );
   assert(
+    appJs.includes("set_default") &&
+      appJs.includes("pf-defmodel") &&
+      appJs.includes("pf-default") &&
+      appJs.includes("clear_api_key") &&
+      appJs.includes("mp-retry") &&
+      appJs.includes("mp-refresh") &&
+      appJs.includes("turnErrorCount") &&
+      page.includes('id="mp-refresh"'),
+    "web UI: default provider/model settings, saved-key probing and model-picker retry/refresh are wired",
+  );
+  assert(
     !page.includes('id="stop"') && appJs.includes("steerRunningTurn") &&
       appJs.includes('rpc("session.steer"') && appJs.includes("mobileComposer") &&
       appJs.includes("composer.phMobile"),
@@ -854,6 +866,127 @@ console.log("— scenario I: web ui transport —");
   assert(smokePc?.base_url === "http://127.0.0.1:9999/v1", "provider base_url persisted");
   assert(smokePc?.auth?.source?.startsWith("file:"), "api key stored via api_key_file (never inline)", JSON.stringify(smokePc?.auth));
   assert(JSON.stringify(cfgAfter.result).indexOf("smoke-secret-123") < 0, "secret value never exposed by config.get");
+  // provider default model save + default-provider switch RPC
+  const provModel = await rpcCall(220, "config.provider.set", {
+    name: "smoke-local",
+    kind: "openai_compatible",
+    base_url: "http://127.0.0.1:9999/v1",
+    default_model: "smoke-model-a",
+  });
+  assert(
+    provModel.result?.updated === true &&
+      provModel.result?.provider?.default_model === "smoke-model-a" &&
+      String(provModel.result?.provider?.auth?.source ?? "").startsWith("file:") &&
+      !JSON.stringify(provModel).includes("smoke-secret-123"),
+    "config.provider.set saves default_model and keeps the stored key without echoing it",
+    JSON.stringify(provModel).slice(0, 200),
+  );
+  const provDefault = await rpcCall(221, "config.provider.default", { name: "smoke-local" });
+  assert(
+    provDefault.result?.ok === true &&
+      provDefault.result?.default_provider === "smoke-local" &&
+      provDefault.result?.default_model === "smoke-model-a",
+    "config.provider.default switches the default provider and model",
+    JSON.stringify(provDefault).slice(0, 200),
+  );
+  const cfgDefAfter = await rpcCall(222, "config.get", {});
+  assert(
+    cfgDefAfter.result?.default_provider === "smoke-local" &&
+      cfgDefAfter.result?.default_model === "smoke-model-a" &&
+      cfgDefAfter.result?.providers?.["smoke-local"]?.default_model === "smoke-model-a" &&
+      !JSON.stringify(cfgDefAfter.result).includes("smoke-secret-123"),
+    "default provider/model persist at both levels and secrets stay hidden",
+    JSON.stringify({
+      provider: cfgDefAfter.result?.default_provider,
+      model: cfgDefAfter.result?.default_model,
+    }).slice(0, 200),
+  );
+  const provDefaultBack = await rpcCall(223, "config.provider.default", { name: "mock", model: "mock-fast" });
+  assert(
+    provDefaultBack.result?.ok === true &&
+      provDefaultBack.result?.default_provider === "mock" &&
+      provDefaultBack.result?.default_model === "mock-fast",
+    "config.provider.default can switch back to the mock provider",
+    JSON.stringify(provDefaultBack).slice(0, 200),
+  );
+  // models.probe with a blank api_key reuses the stored provider secret
+  const modelServer = http.createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer smoke-probe-secret") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    if (req.url === "/v1/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "saved-key-model", context_length: 8192 }] }));
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "not found" }));
+  });
+  await new Promise((resolve) => modelServer.listen(0, "127.0.0.1", resolve));
+  const modelPort = modelServer.address().port;
+  const modelBase = `http://127.0.0.1:${modelPort}/v1`;
+  const probeSet = await rpcCall(224, "config.provider.set", {
+    name: "smoke-probe",
+    kind: "openai_compatible",
+    base_url: modelBase,
+    api_key: "smoke-probe-secret",
+    default_model: "saved-key-model",
+  });
+  assert(probeSet.result?.updated === true, "probe provider saved with a stored key", JSON.stringify(probeSet).slice(0, 200));
+  const probeSaved = await rpcCall(225, "models.probe", {
+    name: "smoke-probe",
+    kind: "openai_compatible",
+    base_url: modelBase,
+  });
+  assert(
+    !probeSaved.result?.error &&
+      probeSaved.result?.models?.some((m) => m.id === "saved-key-model") &&
+      !JSON.stringify(probeSaved).includes("smoke-probe-secret"),
+    "models.probe reuses the saved key when api_key is blank and never returns it",
+    JSON.stringify(probeSaved).slice(0, 240),
+  );
+  const probeCleared = await rpcCall(226, "models.probe", {
+    name: "smoke-probe",
+    kind: "openai_compatible",
+    base_url: modelBase,
+    clear_api_key: true,
+  });
+  assert(
+    typeof probeCleared.result?.error === "string" &&
+      /HTTP 401/.test(probeCleared.result.error) &&
+      probeCleared.result.error.includes("smoke-probe") &&
+      (probeCleared.result?.models ?? []).length === 0 &&
+      !JSON.stringify(probeCleared).includes("smoke-probe-secret"),
+    "models.probe clear_api_key skips the stored key and reports status with provider context",
+    JSON.stringify(probeCleared).slice(0, 240),
+  );
+  await new Promise((resolve) => modelServer.close(resolve));
+  const probeSess = await rpcCall(228, "session.create", { provider: "smoke-probe" });
+  assert(
+    probeSess.result?.model === "saved-key-model" && probeSess.result?.provider === "smoke-probe",
+    "a non-default provider uses its own default_model, not the top-level default",
+    JSON.stringify(probeSess).slice(0, 200),
+  );
+  if (probeSess.result?.id) await rpcCall(229, "session.delete", { id: probeSess.result.id });
+  const nomodelSet = await rpcCall(230, "config.provider.set", {
+    name: "smoke-nomodel",
+    kind: "openai_compatible",
+    base_url: "http://127.0.0.1:1/v1",
+  });
+  assert(nomodelSet.result?.updated === true, "provider without default_model saved", JSON.stringify(nomodelSet).slice(0, 180));
+  const sendNoModel = await rpcCall(231, "session.send", {
+    id: created.result.id,
+    text: "should be rejected before the provider call",
+    provider: "smoke-nomodel",
+  });
+  assert(
+    !!sendNoModel.error &&
+      /"model" is required for provider "smoke-nomodel"/.test(String(sendNoModel.error.message ?? "")),
+    "session.send rejects a provider override without a model instead of reusing the old model",
+    JSON.stringify(sendNoModel).slice(0, 220),
+  );
   const provBad = await fetch(`http://127.0.0.1:${PORT}/rpc`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

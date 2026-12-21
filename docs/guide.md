@@ -28,7 +28,9 @@ the web UI and the desktop app.
 
 If no API key is configured, Familiar uses the first provider it can actually
 call (a local Ollama endpoint, for example). Pin a provider and model in
-`~/.familiar/config.yaml` when you want a specific one.
+`~/.familiar/config.yaml` when you want a specific one, or change the default
+provider, model and stored keys in **Settings → Providers** (see the settings
+tour below).
 
 ### How it works
 
@@ -45,6 +47,7 @@ are most likely to touch:
 
 ```yaml
 default_provider: ollama        # provider name; omit to auto-pick a usable one
+default_model: qwen2.5-coder:3b # default model for that provider
 server:
   port: 46210
   # auth_token_file: ~/.familiar/server.token   # required for non-loopback binds
@@ -76,6 +79,9 @@ them with its file tools. A `.zip` does not need to be extracted: the agent uses
 
 In the TUI: `Ctrl+P` command palette, `/models` provider/model picker, `Tab`
 permission-mode toggle, `Esc` stop, `/help` for everything else.
+- If sending fails, your message stays in the transcript, the text and
+  attachments return to the input box, and one error names the provider/model
+  involved.
 
 When you ask the agent to build or change a screen, it can capture the local
 desktop window with `ui.screenshot` and attach the PNG to its answer so you can
@@ -86,6 +92,27 @@ clear "screenshots are only available in the local desktop app" error.
 ## 3. Settings tour
 
 Open the gear icon in the top bar. The left rail groups settings by task.
+
+### Providers and models
+
+![Provider settings](screenshots/guide-providers.png)
+
+**Settings → Providers** lists connected providers and connection candidates.
+Open a connected card to edit its endpoint, default model and API key. The API
+key field shows whether a key is already stored; leave it blank to keep using
+the saved key — fetching the model list and saving both work without retyping
+it. Check **remove stored key** to stop using it.
+
+**Fetch model list** fills clickable model rows; click one to use it as the
+default model, or type a model name directly. **Save & set as default** makes
+that provider the one new sessions use. Keys entered here are stored in
+`~/.familiar/secrets/<name>.key` (0600) and are never sent back to the browser.
+
+The model chip above the composer opens the model picker. Connected providers
+are grouped, with loading and error notes shown in place and a retry button on
+each failed group; the refresh button reloads every group. Only models actually
+returned by the provider are listed. The current session's model is checked and
+each provider's default model is badged.
 
 ### Skills
 

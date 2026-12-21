@@ -63,17 +63,59 @@ export function authHeaders(secret: string | undefined): Record<string, string> 
 export async function assertOk(
   res: Response,
   providerId: string,
+  opts: { body?: string; model?: string } = {},
 ): Promise<void> {
   if (res.ok) return;
-  let body = "";
-  try {
-    body = (await res.text()).slice(0, 500);
-  } catch {
-    /* body unreadable */
+  let body = opts.body ?? "";
+  if (opts.body === undefined) {
+    try {
+      body = (await res.text()).slice(0, 500);
+    } catch {
+      /* body unreadable */
+    }
+  } else {
+    body = body.slice(0, 500);
   }
+  const status = res.statusText ? `${res.status} ${res.statusText}` : String(res.status);
+  const target = opts.model ? `${providerId}/${opts.model}` : providerId;
   throw new ProviderError(
-    `HTTP ${res.status}${body ? `: ${body}` : ""}`,
+    `HTTP ${status}${body ? `: ${body}` : ""} (provider ${target})`,
     res.status,
+    providerId,
+  );
+}
+
+/**
+ * Add provider/model/URL context to a transport failure without exposing
+ * secrets. Timeouts keep `name === "TimeoutError"` so the loop can flag them
+ * as recoverable; everything else becomes a clear ProviderError.
+ */
+export function providerNetworkError(
+  providerId: string,
+  model: string | undefined,
+  url: string,
+  err: unknown,
+): Error {
+  const target = `${providerId}${model ? `/${model}` : ""}`;
+  if (err instanceof Error && err.name === "TimeoutError") {
+    const out = new ProviderError(
+      `request timed out (provider ${target}, ${url})`,
+      undefined,
+      providerId,
+    );
+    out.name = "TimeoutError";
+    return out;
+  }
+  let message = err instanceof Error ? err.message : String(err);
+  const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
+  if (cause && typeof cause === "object") {
+    const c = cause as { message?: unknown; code?: unknown };
+    const extra = [c.code, c.message].filter((v) => typeof v === "string" && v !== "").join(" ");
+    if (extra !== "" && !message.includes(extra)) message = `${message} (${extra})`;
+  }
+  return new ProviderError(
+    `request failed (provider ${target}, ${url}): ${message}`,
+    undefined,
     providerId,
   );
 }

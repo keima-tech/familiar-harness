@@ -481,6 +481,90 @@ try {
     JSON.stringify(settings),
   );
 
+  const providerSettings = await evaluate(`(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    openSettingsModal("providers");
+    const content = document.querySelector("#settings-content");
+    for (let i = 0; i < 50 && !content.querySelector(".provcard"); i++) await sleep(100);
+    const cards = [...content.querySelectorAll(".provcard")];
+    const card = cards.find((c) => c.querySelector(".pname")?.textContent.includes("custom"));
+    card?.querySelector(".provhead")?.click();
+    for (let i = 0; i < 50 && !content.querySelector(".pform .pf-defmodel"); i++) await sleep(100);
+    const form = content.querySelector(".pform");
+    const realRpc = window.rpc;
+    const probes = [];
+    window.rpc = (method, params) => {
+      if (method === "models.probe") {
+        probes.push(JSON.parse(JSON.stringify(params)));
+        return Promise.resolve({
+          models: [{ id: "picked-model", contextTokens: 64000 }, { id: "second-model" }],
+        });
+      }
+      return realRpc(method, params);
+    };
+    try {
+      form.querySelector(".pf-probe").click();
+      for (let i = 0; i < 50 && form.querySelectorAll(".pf-modelrow").length < 2; i++) await sleep(100);
+      const savedKeyProbe = probes[0] ?? null;
+      const clearBox = form.querySelector(".pf-clearbox");
+      clearBox.checked = true;
+      clearBox.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleep(350);
+      const clearedProbe = probes[probes.length - 1] ?? null;
+      clearBox.checked = false;
+      clearBox.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleep(350);
+      form.querySelector(".pf-modelrow")?.click();
+      const filled = form.querySelector(".pf-defmodel")?.value ?? "";
+      window.rpc = realRpc;
+      const defaultBtn = form.querySelector(".pf-default");
+      const hasSetDefault = !!defaultBtn;
+      defaultBtn?.click();
+      let savedDefault = null;
+      for (let i = 0; i < 50; i++) {
+        const cfg = await realRpc("config.get", {});
+        if (cfg?.default_provider === "custom") {
+          savedDefault = {
+            provider: cfg.default_provider,
+            model: cfg.default_model,
+            providerModel: cfg.providers?.custom?.default_model ?? "",
+          };
+          break;
+        }
+        await sleep(100);
+      }
+      await realRpc("config.provider.default", { name: "my-openai", model: "mock-fast" });
+      ns.loaded = false;
+      await ensureNsConfig();
+      closeSettingsModal();
+      return { savedKeyProbe, clearedProbe, filled, hasSetDefault, savedDefault };
+    } finally {
+      window.rpc = realRpc;
+    }
+  })()`);
+  check(
+    providerSettings?.savedKeyProbe?.name === "custom" &&
+      providerSettings?.savedKeyProbe?.base_url === "https://example.com/v1" &&
+      !("api_key" in (providerSettings?.savedKeyProbe ?? {})) &&
+      !("clear_api_key" in (providerSettings?.savedKeyProbe ?? {})),
+    "provider form probes with the provider name and a blank saved-key field",
+    JSON.stringify(providerSettings),
+  );
+  check(
+    providerSettings?.clearedProbe?.clear_api_key === true,
+    "provider form passes clear_api_key when the remove-key box is checked",
+    JSON.stringify(providerSettings),
+  );
+  check(
+    providerSettings?.filled === "picked-model" &&
+      providerSettings?.hasSetDefault === true &&
+      providerSettings?.savedDefault?.provider === "custom" &&
+      providerSettings?.savedDefault?.model === "picked-model" &&
+      providerSettings?.savedDefault?.providerModel === "picked-model",
+    "provider form saves the default model and switches the default provider",
+    JSON.stringify(providerSettings),
+  );
+
   const settingsSections = await evaluate(`(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     openSettingsModal("general");
@@ -994,8 +1078,10 @@ try {
     document.querySelector('#img-overlay').hidden = true;
     const realRpc = window.rpc;
     let answered = false;
+    let calls = 0;
     window.rpc = (method, params) => {
       if (method === 'models.list') {
+        calls += 1;
         const ok = answered; answered = true;
         return Promise.resolve(ok
           ? { provider: params.provider, models: [], error: 'offline' }
@@ -1005,12 +1091,26 @@ try {
     };
     try {
       await openModelPopover();
-      await sleep(400);
+      await sleep(500);
       const groups = [...document.querySelectorAll('#mp-list .mp-grp')];
-      const emptyGroups = groups.filter((g) => !g.querySelector('.mp-row')).length;
       const rows = document.querySelectorAll('#mp-list .mp-row').length;
+      const errorNotes = [...document.querySelectorAll('#mp-list .mp-note.mp-error')];
+      const blankGroups = groups.filter((g) =>
+        !g.querySelector('.mp-row') && !g.querySelector('.mp-note:not([hidden])')).length;
+      const retry = document.querySelector('#mp-list .mp-retry');
+      const loadingLeft = document.querySelectorAll('#mp-list .mp-note.mp-loading').length;
+      const refreshBtn = !!document.querySelector('#mp-refresh');
+      const callsBeforeRefresh = calls;
+      document.querySelector('#mp-refresh')?.click();
+      await sleep(500);
+      const refreshReloaded = calls >= callsBeforeRefresh + 2;
       document.querySelector('#model-pop').hidden = true;
-      return { copyBtn: !!copyBtn, copyTitle, animated, c1, c2, c3, overlayOpen, groups: groups.length, emptyGroups, rows };
+      return {
+        copyBtn: !!copyBtn, copyTitle, animated, c1, c2, c3, overlayOpen,
+        groups: groups.length, rows, blankGroups, loadingLeft, retry: !!retry,
+        errorNotes: errorNotes.length, errorText: errorNotes[0]?.textContent ?? '',
+        refreshBtn, refreshReloaded,
+      };
     } finally {
       window.rpc = realRpc;
     }
@@ -1019,7 +1119,11 @@ try {
     uiPolish?.copyBtn === true && uiPolish?.animated === true &&
       /コピー|Copy/i.test(uiPolish.copyTitle) &&
       uiPolish?.c1 === '1 / 2' && uiPolish?.c2 === '2 / 2' && uiPolish?.c3 === '1 / 2' &&
-      uiPolish?.overlayOpen === true && uiPolish?.rows === 1 && uiPolish?.emptyGroups === 0,
+      uiPolish?.overlayOpen === true && uiPolish?.rows === 1 &&
+      uiPolish?.groups === 2 && uiPolish?.blankGroups === 0 &&
+      uiPolish?.errorNotes === 1 && uiPolish?.errorText.includes('offline') &&
+      uiPolish?.retry === true && uiPolish?.loadingLeft === 0 &&
+      uiPolish?.refreshBtn === true && uiPolish?.refreshReloaded === true,
     "user copy button, gallery arrows and available-only model picker work",
     JSON.stringify(uiPolish),
   );
@@ -1061,23 +1165,31 @@ try {
   const picker = await evaluate(`(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const realRpc = window.rpc;
-    window.rpc = (method, params) => method === 'models.list'
-      ? Promise.resolve({ provider: params.provider, models: [{ id: 'brand-probe' }] })
-      : realRpc(method, params);
+    let listCalls = 0;
+    window.rpc = (method, params) => {
+      if (method !== 'models.list') return realRpc(method, params);
+      listCalls += 1;
+      const models = params.provider === "my-openai"
+        ? [{ id: "brand-probe" }, { id: "mock-fast", contextTokens: 32000 }]
+        : [{ id: "brand-probe" }];
+      return Promise.resolve({ provider: params.provider, models });
+    };
     closeSettingsModal();
     state.draft.provider = "my-openai";
     state.draft.model = "mock-fast";
     renderModelChip();
     document.querySelector("#model-chip").click();
-    for (let i = 0; i < 50 && (document.querySelectorAll("#model-pop .mp-row").length < 2 ||
+    for (let i = 0; i < 50 && (document.querySelectorAll("#model-pop .mp-row").length < 3 ||
+        document.querySelectorAll("#model-pop .mp-note.mp-loading").length > 0 ||
         !document.querySelector("#model-pop .mp-group")); i++) await sleep(100);
     const groups = [...document.querySelectorAll("#model-pop .mp-group")];
-    const groupByName = (name) => groups.find((group) => group.querySelector(":scope > span:last-child")?.textContent === name);
+    const groupByName = (name) => groups.find((group) => group.querySelector(".mp-gname")?.textContent === name);
     const knownGroup = groupByName("my-openai");
     const fallbackGroup = groupByName("custom");
     const chip = document.querySelector("#model-chip");
+    const currentRow = document.querySelector("#model-pop .mp-row.is-current");
     const result = {
-      groups: groups.map((group) => group.querySelector(":scope > span:last-child")?.textContent ?? ""),
+      groups: groups.map((group) => group.querySelector(".mp-gname")?.textContent ?? ""),
       knownSvg: knownGroup?.querySelectorAll(".plogo svg").length ?? -1,
       fallbackSvg: fallbackGroup?.querySelectorAll(".plogo svg").length ?? -1,
       fallbackText: fallbackGroup?.querySelector(".plogo")?.textContent ?? "",
@@ -1085,7 +1197,20 @@ try {
       chipText: chip?.textContent ?? "",
       chipAccessible: chip?.querySelector(".plogo svg")?.getAttribute("aria-hidden") === "true" &&
         chip?.querySelector(".plogo svg")?.getAttribute("focusable") === "false",
+      currentText: currentRow?.querySelector(".mp-name")?.textContent ?? "",
+      currentCheck: currentRow?.querySelector(".mp-check")?.textContent ?? "",
+      defaultRows: [...document.querySelectorAll("#model-pop .mp-row .mp-defbadge")]
+        .map((badge) => badge.closest(".mp-row")?.querySelector(".mp-name")?.textContent ?? ""),
+      defaultProviders: groups.filter((g) => g.querySelector(".mp-gdef"))
+        .map((g) => g.querySelector(".mp-gname")?.textContent ?? ""),
     };
+    const callsBefore = listCalls;
+    document.querySelector("#mp-refresh").click();
+    for (let i = 0; i < 50 && (listCalls < callsBefore + 2 ||
+        document.querySelectorAll("#model-pop .mp-row").length < 3 ||
+        document.querySelectorAll("#model-pop .mp-note.mp-loading").length > 0); i++) await sleep(100);
+    result.refreshReloaded = listCalls >= callsBefore + 2 &&
+      document.querySelectorAll("#model-pop .mp-row").length === 3;
     document.querySelector("#model-pop").hidden = true;
     const saved = await rpc("config.provider.set", {
       name: "my-openai",
@@ -1113,9 +1238,99 @@ try {
     JSON.stringify(picker),
   );
   check(
+    picker?.currentText === "mock-fast" && picker?.currentCheck.includes("✓") &&
+      JSON.stringify(picker?.defaultRows) === JSON.stringify(["mock-fast"]) &&
+      JSON.stringify(picker?.defaultProviders) === JSON.stringify(["my-openai"]),
+    "model picker marks the current selection and provider default",
+    JSON.stringify(picker),
+  );
+  check(
+    picker?.refreshReloaded === true,
+    "model picker refresh button reloads provider groups",
+    JSON.stringify(picker),
+  );
+  check(
     picker?.saved === true && picker?.refreshedSvg === 0 && picker?.refreshedText.includes("my-openai/mock-fast"),
     "model chip refreshes after provider endpoint metadata changes",
     JSON.stringify(picker),
+  );
+
+  const sendFailure = await evaluate(`(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const realRpc = window.rpc;
+    let id = state.sessionId;
+    if (!id) {
+      const s = await realRpc("session.create", {});
+      id = s.id;
+      state.sessionId = id;
+      state.currentSession = s;
+    }
+    const input = document.querySelector("#input");
+    const text1 = "keep this failed prompt";
+    window.rpc = (method, params) => method === "session.send"
+      ? Promise.reject(new Error("provider boom (test)"))
+      : realRpc(method, params);
+    try {
+      input.value = text1;
+      autoSize(input);
+      await sendTurn(text1, []);
+      await sleep(220);
+      const userBubble = [...document.querySelectorAll('#transcript .msg.user[data-opt="1"]')]
+        .find((m) => m.textContent.includes(text1));
+      const errorMsgs = [...document.querySelectorAll('#transcript .msg.msg-error')]
+        .filter((m) => m.textContent.includes("provider boom (test)"));
+      const first = {
+        bubbleKept: !!userBubble,
+        inputRestored: input.value === text1,
+        errorShown: errorMsgs.length > 0,
+        errorCount: errorMsgs.length,
+      };
+      userBubble?.remove();
+      for (const m of errorMsgs) m.remove();
+      input.value = "";
+      autoSize(input);
+      state.lastUserText = "";
+      const text2 = "keep this event-failed prompt";
+      window.rpc = (method, params) => {
+        if (method !== "session.send") return realRpc(method, params);
+        onEvent(id, { type: "turn.error", error: "provider event error (test)", recoverable: false });
+        return Promise.reject(new Error("provider event error (test)"));
+      };
+      input.value = text2;
+      autoSize(input);
+      await sendTurn(text2, []);
+      await sleep(220);
+      const eventUserBubble = [...document.querySelectorAll('#transcript .msg.user[data-opt="1"]')]
+        .find((m) => m.textContent.includes(text2));
+      const eventErrors = [...document.querySelectorAll('#transcript .msg')]
+        .filter((m) => m.textContent.includes("provider event error (test)"));
+      const second = {
+        bubbleKept: !!eventUserBubble,
+        inputRestored: input.value === text2,
+        errorCount: eventErrors.length,
+      };
+      eventUserBubble?.remove();
+      for (const m of eventErrors) m.remove();
+      input.value = "";
+      autoSize(input);
+      state.lastUserText = "";
+      return { first, second };
+    } finally {
+      window.rpc = realRpc;
+      setBusy(false);
+    }
+  })()`);
+  check(
+    sendFailure?.first?.bubbleKept === true && sendFailure?.first?.inputRestored === true &&
+      sendFailure?.first?.errorShown === true && sendFailure?.first?.errorCount === 1,
+    "failed send keeps the user bubble and restores the composer with one inline error",
+    JSON.stringify(sendFailure),
+  );
+  check(
+    sendFailure?.second?.bubbleKept === true && sendFailure?.second?.inputRestored === true &&
+      sendFailure?.second?.errorCount === 1,
+    "turn.error events are not duplicated by the send rejection handler",
+    JSON.stringify(sendFailure),
   );
 
   for (const width of [390, 560]) {

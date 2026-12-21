@@ -150,6 +150,14 @@ export class AgentRunner {
 
     const providerId = opts.provider ?? session.provider;
     const model = opts.model ?? session.model;
+    if (!this.cfg.providers[providerId]) {
+      throw new Error(`unknown provider: ${providerId}`);
+    }
+    if (!model) {
+      throw new Error(
+        `"model" is required for provider "${providerId}" — pick a model or set a default model`,
+      );
+    }
     // Privacy mode: refuse to send this turn to a non-local provider.
     if (this.cfg.privacy?.local_only) {
       const pc = this.cfg.providers[providerId];
@@ -632,7 +640,11 @@ export class AgentRunner {
       const recoverable = err instanceof ProviderError && err.status !== undefined && err.status >= 500;
       const message = err instanceof Error ? err.message : String(err);
       if (err instanceof Error && err.name === "TimeoutError") {
-        opts.onEvent({ type: "turn.error", turnId, error: "provider request timed out", recoverable: true });
+        const detail =
+          /timed out/i.test(err.message)
+            ? err.message
+            : `provider request timed out (${providerId}/${model})`;
+        opts.onEvent({ type: "turn.error", turnId, error: detail, recoverable: true });
       } else {
         opts.onEvent({ type: "turn.error", turnId, error: message, recoverable });
       }

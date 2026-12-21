@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.1.4 (2026-12-21)
+
+- **Choose the default provider in the UI.** Settings → Providers can edit a
+  provider's endpoint, default model and API key, then save it or save it and
+  make it the default for new sessions. Previously the default provider could
+  only be changed by editing `config.yaml`.
+- **Saved API keys no longer need re-entering.** Reopening a configured
+  provider and fetching its model list or saving works with the API key field
+  blank; check **remove stored key** to stop using it. Keys remain masked and
+  are never sent back to the browser.
+- **Clearer model picker and chat errors.** The picker keeps each provider
+  group visible while loading and shows a per-provider error with retry; a
+  refresh button reloads all groups. It marks the current session's model and
+  each provider's default model, and lists only real models returned by the
+  endpoint. Failed sends keep your message in the transcript, restore the text
+  and attachments to the input box, and show one error with provider/model
+  context.
+
 ## v0.1.3 (2026-12-11)
 
 - The agent can now capture the Familiar desktop window while working on UI

@@ -10,6 +10,7 @@ import {
   type ProviderChunk,
   assertOk,
   consumeSse,
+  providerNetworkError,
 } from "./base.js";
 
 /** Anthropic Messages API (streaming). */
@@ -75,17 +76,23 @@ export class AnthropicProvider implements Provider {
       body["tools"] = tools;
     }
 
-    const res = await fetch(`${this.baseUrl()}/messages`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "anthropic-version": "2023-06-01",
-        ...(this.secret ? { "x-api-key": this.secret } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: params.signal ?? AbortSignal.timeout(300_000),
-    });
-    await assertOk(res, this.id);
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl()}/messages`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "anthropic-version": "2023-06-01",
+          ...(this.secret ? { "x-api-key": this.secret } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: params.signal ?? AbortSignal.timeout(300_000),
+      });
+    } catch (err) {
+      if (params.signal?.aborted) throw err;
+      throw providerNetworkError(this.id, params.model, this.baseUrl(), err);
+    }
+    await assertOk(res, this.id, { model: params.model });
     if (!res.body) throw new ProviderError("empty response body", 200, this.id);
 
     let usage: ChatResult["usage"] | undefined;
@@ -174,14 +181,19 @@ export class AnthropicProvider implements Provider {
 
   async listModels(): Promise<ModelInfo[]> {
     try {
-      const res = await fetch(`${this.baseUrl()}/models`, {
-        method: "GET",
-        headers: {
-          "anthropic-version": "2023-06-01",
-          ...(this.secret ? { "x-api-key": this.secret } : {}),
-        },
-        signal: AbortSignal.timeout(10_000),
-      });
+      let res: Response;
+      try {
+        res = await fetch(`${this.baseUrl()}/models`, {
+          method: "GET",
+          headers: {
+            "anthropic-version": "2023-06-01",
+            ...(this.secret ? { "x-api-key": this.secret } : {}),
+          },
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch (err) {
+        throw providerNetworkError(this.id, undefined, this.baseUrl(), err);
+      }
       await assertOk(res, this.id);
       const data = (await res.json()) as { data?: { id?: string }[] };
       const out: ModelInfo[] = [];

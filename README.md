@@ -50,7 +50,8 @@ familiar demo       # offline walkthrough of the self-improvement loop, no API k
 
 With no API keys configured, Familiar uses the first provider it can actually call —
 by default a keyless local endpoint (Ollama, a LAN LLM server). Pin a provider and
-model in `~/.familiar/config.yaml`.
+model in `~/.familiar/config.yaml`, or switch the default provider and model in
+**Settings → Providers**; a stored API key is reused when its field is left blank.
 
 Inside the TUI: `Ctrl+P` command palette, `/models` provider/model picker, `Tab`
 plan/build, `Esc` stop a running turn, `/help` for everything else.
@@ -81,7 +82,10 @@ premises you want to survive closing a conversation.
 - **Approvals.** Risky tool calls go through an approval adapter; `--plan` limits a
   run to read-only tools; commands that could wipe the machine are refused outright.
 - **Providers.** OpenAI-compatible APIs (OpenAI, OpenRouter, NVIDIA, vLLM,
-  llama.cpp …), Anthropic, and keyless local endpoints.
+  llama.cpp …), Anthropic, and keyless local endpoints. Set endpoints, default
+  models and the default provider from Settings; stored API keys are reused
+  without being shown again. The model picker keeps loading and error states
+  with per-provider retry and global refresh.
 - **Frontends.** Full-screen TUI; web UI with session list, model pickers, diff
   cards, permission modes, context gauge and file preview (images, audio, video,
   PDF, Markdown, CSV/JSON, Word/Excel/PowerPoint); Electron app as deb / AppImage /
@@ -176,6 +180,9 @@ providers:
 
 - Secrets resolve as `api_key` → `api_key_file` → `env`. Keys entered in the GUI are
   stored in `~/.familiar/secrets/<provider>.key` (0600) and referenced by file.
+- The default provider and model can be changed in **Settings → Providers**. The GUI
+  writes `default_provider`/`default_model` at the top level and on the provider entry,
+  and leaves a stored API key untouched when the API key field is blank.
 - Bash runs without a prompt unless a command looks destructive or leaks data
   (`permissions.bash.ask`); machine-wiping commands are blocked regardless of mode.
 - Remote hosts, SSH proxy / familiar-server modes, tunnels and tokens are explained in

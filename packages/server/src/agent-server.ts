@@ -32,6 +32,7 @@ import {
   loadConfig,
   configFilePath,
   writeConnectorsToDisk,
+  writeDefaultProviderToDisk,
   writeProviderToDisk,
   writeServerConfig,
   writeCronJobEnabled,
@@ -110,6 +111,7 @@ function installMcpExitCleanup(hub: McpHub): void {
 /** RPCs that mutate configuration, credentials or files: admin tier only. */
 const PRIVILEGED_RPC_METHODS = new Set([
   "config.provider.set",
+  "config.provider.default",
   "connectors.set", "connectors.delete", "connectors.test",
   "conn.connect", "conn.disconnect", "conn.delete", "conn.save", "conn.test",
   "conn.hostkey", "conn.trusthost",
@@ -625,6 +627,8 @@ export class AgentServer {
         return sanitizeConfigForApi(this.cfg);
       case "config.provider.set":
         return this.configProviderSet(params);
+      case "config.provider.default":
+        return this.configProviderDefault(params);
       case "models.list":
         return this.modelsList(params);
       case "models.probe":
@@ -1024,10 +1028,35 @@ export class AgentServer {
 
     const updated = writeProviderToDisk(patch, { configFile: this.cfg.configFile });
 
+    // Optional one-step "save and make this the default provider": require a
+    // concrete default model and persist top-level defaults atomically.
+    let madeDefault = false;
+    if (params["set_default"] === true) {
+      try {
+        writeDefaultProviderToDisk(name, updated.default_model, {
+          configFile: this.cfg.configFile,
+        });
+      } catch (err) {
+        throw new RpcError(
+          RPC_ERROR_INVALID_PARAMS,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      madeDefault = true;
+    }
+
     // hot-swap: replace the entry in the shared (reference-captured) config
     // graph, then drop cached provider instances so secrets are re-resolved.
     const nextPc: ProviderConfig = { ...updated };
     this.cfg.providers[name] = nextPc;
+    if (madeDefault) {
+      this.cfg.default_provider = name;
+      this.cfg.default_model = nextPc.default_model;
+    } else if (name === this.cfg.default_provider && patch.default_model !== undefined) {
+      // Keep the top-level default model in sync when this is the default
+      // provider (writeProviderToDisk also persisted the aligned value).
+      this.cfg.default_model = patch.default_model === "" ? undefined : patch.default_model;
+    }
     this.providers.invalidate();
     this.modelWindows.clear();
     this.modelWarmInFlight.clear();
@@ -1035,6 +1064,48 @@ export class AgentServer {
 
     return {
       updated: true,
+      ...(madeDefault ? { default_provider: name, default_model: nextPc.default_model } : {}),
+      provider: {
+        name,
+        kind: nextPc.kind,
+        base_url: nextPc.base_url,
+        default_model: nextPc.default_model,
+        auth: describeAuthSource(nextPc.auth),
+      },
+    };
+  }
+
+  /**
+   * Settings → Providers: choose which provider is the default for new
+   * sessions (and align its default model at both levels atomically).
+   * `model` overrides the provider's stored default_model when supplied.
+   */
+  private configProviderDefault(params: Record<string, unknown>): Record<string, unknown> {
+    const name = str(params, "name") ?? str(params, "provider");
+    if (!name || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+      throw new RpcError(RPC_ERROR_INVALID_PARAMS, "provider name (alphanumeric) is required");
+    }
+    const pc = this.cfg.providers[name];
+    if (!pc) throw new RpcError(RPC_ERROR_INVALID_PARAMS, `unknown provider: ${name}`);
+    const requested = str(params, "model") ?? str(params, "default_model");
+    let written: { provider: string; model: string };
+    try {
+      written = writeDefaultProviderToDisk(name, requested, { configFile: this.cfg.configFile });
+    } catch (err) {
+      throw new RpcError(RPC_ERROR_INVALID_PARAMS, err instanceof Error ? err.message : String(err));
+    }
+    this.cfg.default_provider = written.provider;
+    this.cfg.default_model = written.model;
+    const nextPc: ProviderConfig = { ...pc, default_model: written.model };
+    this.cfg.providers[name] = nextPc;
+    this.providers.invalidate();
+    this.modelWindows.clear();
+    this.modelWarmInFlight.clear();
+    this.warmModelWindows(written.provider);
+    return {
+      ok: true,
+      default_provider: written.provider,
+      default_model: written.model,
       provider: {
         name,
         kind: nextPc.kind,
@@ -1162,6 +1233,21 @@ export class AgentServer {
     return this.modelWindows.get(providerId)?.get(model) ?? 0;
   }
 
+  /**
+   * Effective default model for a provider: its own default_model wins; the
+   * top-level default_model applies only to the top-level default provider,
+   * so changing providers never leaks a model id to an unrelated endpoint.
+   */
+  private defaultModelForProvider(providerId: string): string | undefined {
+    const pc = this.cfg.providers[providerId];
+    if (!pc) return undefined;
+    return (
+      pc.default_model ??
+      (providerId === this.cfg.default_provider ? this.cfg.default_model : undefined) ??
+      resolveDefaultModel(pc.kind)
+    );
+  }
+
   /** Fetch model metadata in the background so compaction has a window. */
   private warmModelWindows(providerId: string): void {
     if (this.modelWindows.has(providerId) || this.modelWarmInFlight.has(providerId)) return;
@@ -1178,25 +1264,43 @@ export class AgentServer {
    * custom OpenAI-compatible endpoint / Ollama). A throwaway provider is
    * created on a cloned config — nothing is persisted, cached, or logged, and
    * the API key is never part of the response.
+   *
+   * When `name` refers to an existing provider and `api_key` is blank, its
+   * stored/server-resolved auth (secrets/<name>.key, env) is reused so
+   * reopening the editor with the key field empty still lists models.
+   * `clear_api_key: true` opts out of the stored key (matching Save).
    */
   private async modelsProbe(params: Record<string, unknown>): Promise<{
     models: ModelInfo[];
     error?: string;
   }> {
-    const baseUrl = (str(params, "base_url") ?? "").trim();
+    const providerName = str(params, "name") ?? str(params, "provider");
+    const existing = providerName ? this.cfg.providers[providerName] : undefined;
+    const baseUrl = (str(params, "base_url") ?? existing?.base_url ?? "").trim();
     if (!/^https?:\/\//i.test(baseUrl)) {
       throw new RpcError(RPC_ERROR_INVALID_PARAMS, "base_url must start with http:// or https://");
     }
-    const kind = str(params, "kind") ?? "openai_compatible";
+    const kind = str(params, "kind") ?? existing?.kind ?? "openai_compatible";
     if (kind !== "openai_compatible" && kind !== "anthropic") {
       throw new RpcError(RPC_ERROR_INVALID_PARAMS, `unsupported kind for probe: ${kind}`);
     }
-    const apiKey = str(params, "api_key");
-    const probeId = "__probe__";
+    const apiKey = (str(params, "api_key") ?? "").trim();
+    const clearKey = params["clear_api_key"] === true;
+    let auth: ProviderConfig["auth"];
+    if (apiKey !== "") {
+      auth = { api_key: apiKey };
+    } else if (existing) {
+      if (!clearKey && existing.auth) {
+        auth = { ...existing.auth };
+      } else if (clearKey && existing.auth?.env && existing.auth.env !== "none") {
+        auth = { env: existing.auth.env };
+      }
+    }
+    const probeId = existing ? (providerName as string) : "__probe__";
     const synthetic: ProviderConfig = {
       kind,
       base_url: baseUrl,
-      ...(apiKey ? { auth: { api_key: apiKey } } : {}),
+      ...(auth ? { auth } : {}),
     };
     const cfg: ResolvedConfig = {
       ...this.cfg,
@@ -1209,7 +1313,7 @@ export class AgentServer {
     } catch (err) {
       return {
         models: [],
-        error: `${baseUrl}: ${err instanceof Error ? err.message : String(err)}`,
+        error: `${baseUrl} (${kind}): ${err instanceof Error ? err.message : String(err)}`,
       };
     }
   }
@@ -2115,12 +2219,11 @@ export class AgentServer {
     const provider = str(params, "provider") ?? this.cfg.default_provider;
     const pc = this.cfg.providers[provider];
     if (!pc) throw new RpcError(RPC_ERROR_INVALID_PARAMS, `unknown provider: ${provider}`);
-    const model =
-      str(params, "model") ?? pc.default_model ?? this.cfg.default_model ?? resolveDefaultModel(pc.kind);
+    const model = str(params, "model") ?? this.defaultModelForProvider(provider);
     if (!model) {
       throw new RpcError(
         RPC_ERROR_INVALID_PARAMS,
-        `"model" is required for provider "${provider}" (set default_model or default_model in config)`,
+        `"model" is required for provider "${provider}" — pick a model or set a default model`,
       );
     }
     // `~`-prefixed cwds (typed in the new-session/cwd dialogs) resolve to the
@@ -2198,10 +2301,17 @@ export class AgentServer {
       if (!model) throw new RpcError(RPC_ERROR_INVALID_PARAMS, '"model" cannot be empty');
       patch.model = model;
     } else if (patch.provider !== undefined) {
-      // provider changed without an explicit model — fall back like create does
-      const fallback =
-        this.cfg.providers[provider]?.default_model ?? this.cfg.default_model ?? resolveDefaultModel(this.cfg.providers[provider]?.kind ?? "mock");
+      // Provider changed without an explicit model: use that provider's own
+      // default. The top-level default_model belongs to the top-level default
+      // provider only, so it must not leak across providers.
+      const fallback = this.defaultModelForProvider(provider);
       if (fallback) patch.model = fallback;
+      else {
+        throw new RpcError(
+          RPC_ERROR_INVALID_PARAMS,
+          `"model" is required for provider "${provider}" — pick a model or set a default model`,
+        );
+      }
     }
     if (params["cwd"] !== undefined) {
       const cwd = str(params, "cwd");
@@ -2299,6 +2409,28 @@ export class AgentServer {
           `raise budget.max_tokens_per_${breach.scope} or set budget.enforce: false`,
       );
     }
+    // Resolve the effective provider/model up front. A provider override
+    // without a model must never borrow the session's old-provider model, and
+    // an empty model must fail with an actionable error instead of reaching
+    // the provider as a malformed request.
+    const requestedProvider = str(params, "provider");
+    const requestedModel = str(params, "model");
+    const effectiveProvider = requestedProvider ?? session.provider;
+    const effectivePc = this.cfg.providers[effectiveProvider];
+    if (!effectivePc) {
+      throw new RpcError(RPC_ERROR_INVALID_PARAMS, `unknown provider: ${effectiveProvider}`);
+    }
+    const effectiveModel =
+      requestedModel ??
+      (requestedProvider && requestedProvider !== session.provider
+        ? this.defaultModelForProvider(effectiveProvider)
+        : session.model || this.defaultModelForProvider(effectiveProvider));
+    if (!effectiveModel) {
+      throw new RpcError(
+        RPC_ERROR_INVALID_PARAMS,
+        `"model" is required for provider "${effectiveProvider}" — pick a model or set a default model`,
+      );
+    }
     const controller = new AbortController();
     this.activeTurns.set(sessionId, { controller, text, startedAt: Date.now() });
     // Hoisted so the HTTP-400 repair retry below replays the same options
@@ -2310,16 +2442,14 @@ export class AgentServer {
       remoteTools = session.remote ? await this.mcpToolsFor(session.remote) : undefined;
       // Compaction ratio needs the model window; the GUI's models.list warms
       // this cache, and we ask for it in the background when still unknown.
-      const providerForWindow = str(params, "provider") ?? session.provider;
-      const modelForWindow = str(params, "model") ?? session.model;
-      contextWindowTokens = this.cachedContextWindow(providerForWindow, modelForWindow);
-      if (contextWindowTokens === 0) this.warmModelWindows(providerForWindow);
+      contextWindowTokens = this.cachedContextWindow(effectiveProvider, effectiveModel);
+      if (contextWindowTokens === 0) this.warmModelWindows(effectiveProvider);
       const res = await this.runner.runTurn({
         sessionId,
         userText: text,
         attachments: attachments.length > 0 ? attachments : undefined,
-        provider: str(params, "provider"),
-        model: str(params, "model"),
+        provider: effectiveProvider,
+        model: effectiveModel,
         profile: str(params, "profile") ?? undefined,
         effort: str(params, "effort"),
         yolo: params["yolo"] === true,
@@ -2372,8 +2502,8 @@ export class AgentServer {
               sessionId,
               userText: text,
               attachments: attachments.length > 0 ? attachments : undefined,
-              provider: str(params, "provider"),
-              model: str(params, "model"),
+              provider: effectiveProvider,
+              model: effectiveModel,
               profile: str(params, "profile") ?? undefined,
               effort: str(params, "effort"),
               yolo: params["yolo"] === true,
@@ -2576,14 +2706,12 @@ export class AgentServer {
     const provider =
       (src.provider && this.cfg.providers[src.provider] ? src.provider : undefined) ??
       this.cfg.default_provider;
-    const pc = this.cfg.providers[provider];
-    const model =
-      src.model ??
-      pc?.default_model ??
-      this.cfg.default_model ??
-      resolveDefaultModel(pc?.kind ?? "mock");
+    const model = src.model ?? this.defaultModelForProvider(provider);
     if (!model) {
-      throw new RpcError(RPC_ERROR_INVALID_PARAMS, `"model" is required for provider "${provider}"`);
+      throw new RpcError(
+        RPC_ERROR_INVALID_PARAMS,
+        `"model" is required for provider "${provider}" — pick a model or set a default model`,
+      );
     }
     const session = this.store.createSession({
       title: str(params, "title") ?? src.title ?? "Imported session",

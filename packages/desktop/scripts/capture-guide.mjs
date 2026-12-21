@@ -128,6 +128,11 @@ providers:
   my-openai:
     kind: mock
     base_url: https://api.openai.com/v1?guide=${randomUUID()}
+  local-llm:
+    kind: openai_compatible
+    base_url: https://llm.example.com/v1
+    auth: none
+    default_model: qwen2.5-coder:3b
 server:
   port: 0
   bind: 127.0.0.1
@@ -213,7 +218,7 @@ try {
     return true;
   })()`);
 
-  const sections = ["skills", "connectors", "websearch", "memory"];
+  const sections = ["providers", "skills", "connectors", "websearch", "memory"];
   for (const lang of ["en", "ja"]) {
     await evaluate(`setLang(${JSON.stringify(lang)}); 1`);
     // A fresh synthetic turn per language: transcript labels are baked at
@@ -235,7 +240,16 @@ try {
     await sleep(300);
     await shot(lang === "ja" ? "chat.ja" : "chat");
     for (const section of sections) {
-      await evaluate(`openSettingsModal(${JSON.stringify(section)}); 1`);
+      if (section === "providers") {
+        await evaluate(`providerOpen = "local-llm"; openSettingsModal("providers"); 1`);
+        for (let i = 0; i < 40; i++) {
+          const ready = await evaluate(`!!document.querySelector("#settings-content .provcard.open .pf-defmodel")`).catch(() => false);
+          if (ready) break;
+          await sleep(100);
+        }
+      } else {
+        await evaluate(`openSettingsModal(${JSON.stringify(section)}); 1`);
+      }
       await sleep(600);
       await shot(lang === "ja" ? `${section}.ja` : section);
       if (section === "connectors") {

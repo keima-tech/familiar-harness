@@ -328,6 +328,11 @@ const STR = {
     "mp.search": "モデルを検索…",
     "mp.manage": "モデルを管理",
     "mp.unreachable": "一覧取得失敗",
+    "mp.loading": "読み込み中…",
+    "mp.noModels": "利用できるモデルがありません",
+    "mp.timeout": "応答がありません（タイムアウト）",
+    "mp.retry": "再試行",
+    "mp.refresh": "モデル一覧を再読み込み",
     "msg.copy": "回答をコピー",
     "msg.copyUser": "この依頼をコピー",
     "lightbox.prev": "前の画像",
@@ -529,6 +534,7 @@ const STR = {
     "toast.saved": "保存しました",
     "toast.saveFailed": "保存に失敗しました: {0}",
     "toast.providerSaved": "プロバイダー設定を保存しました: {0}",
+    "toast.providerDefaultSet": "既定プロバイダーを設定しました: {0}",
     "turn.done": "✓ 完了 ({0})",
     "turn.thinking": "考えています…",
     "turn.stopped": "⏹ 停止しました",
@@ -703,6 +709,13 @@ const STR = {
     "toast.cwdFailed": "フォルダーを変更できませんでした: {0}",
     "prov.badUrl": "エンドポイントは http:// か https:// で始めてください",
     "prov.default": "既定",
+    "prov.defaultModel": "既定モデル",
+    "prov.defaultModelPh": "例: gpt-5-mini（一覧から選択可）",
+    "prov.setDefault": "保存して既定にする",
+    "prov.defaultNeedsModel": "既定プロバイダーにするには既定モデルを入力してください",
+    "prov.usingSavedKey": "保存済みの API キーを使用します（空欄のまま一覧取得・保存できます）",
+    "prov.useAsDefaultModel": "クリックで既定モデルに設定",
+    "prov.probeFailed": "モデル一覧を取得できませんでした",
     "prov.keyOk": "キー ✓",
     "prov.keyMissing": "キー未設定",
     "prov.none": "(なし)",
@@ -988,6 +1001,11 @@ const STR = {
     "mp.search": "Search models…",
     "mp.manage": "Manage models",
     "mp.unreachable": "unreachable",
+    "mp.loading": "loading…",
+    "mp.noModels": "no models available",
+    "mp.timeout": "no response (timed out)",
+    "mp.retry": "retry",
+    "mp.refresh": "refresh model list",
     "msg.copy": "Copy answer",
     "msg.copyUser": "Copy this request",
     "lightbox.prev": "Previous image",
@@ -1189,6 +1207,7 @@ const STR = {
     "toast.saved": "saved",
     "toast.saveFailed": "save failed: {0}",
     "toast.providerSaved": "provider settings saved: {0}",
+    "toast.providerDefaultSet": "default provider set: {0}",
     "turn.done": "✓ done ({0})",
     "turn.thinking": "thinking…",
     "turn.stopped": "⏹ stopped",
@@ -1363,6 +1382,13 @@ const STR = {
     "toast.cwdFailed": "could not change folder: {0}",
     "prov.badUrl": "endpoint must start with http:// or https://",
     "prov.default": "default",
+    "prov.defaultModel": "Default model",
+    "prov.defaultModelPh": "e.g. gpt-5-mini (or pick from the list)",
+    "prov.setDefault": "Save & set as default",
+    "prov.defaultNeedsModel": "enter a default model to make this the default provider",
+    "prov.usingSavedKey": "using the saved API key (blank works for fetch and save)",
+    "prov.useAsDefaultModel": "click to use as default model",
+    "prov.probeFailed": "could not fetch models",
     "prov.keyOk": "key ✓",
     "prov.keyMissing": "key missing",
     "prov.none": "(none)",
@@ -1789,6 +1815,8 @@ const state = {
   modelChipDefault: true,
   /** last user message text, used by the retry button (Hermes /retry). */
   lastUserText: "",
+  /** incremented whenever a turn.error event is rendered (dedupes send errors) */
+  turnErrorCount: 0,
   /** instructions typed while a turn runs; sent one by one after it ends */
   queue: [],
   /** sessions opened as tabs (ids); only the active folder's are shown */
@@ -3774,6 +3802,9 @@ function onEvent(sessionId, e) {
   ) {
     setBusy(false);
   }
+  if (e.type === "turn.error") {
+    state.turnErrorCount = (state.turnErrorCount ?? 0) + 1;
+  }
   // (never fall through to a blanket setBusy(false): a turn.end for a session
   // we merely happen to be viewing must not release someone else's turn)
   if (sessionId !== state.sessionId) return;
@@ -3906,12 +3937,17 @@ function onEvent(sessionId, e) {
       refreshSessions();
       break;
     }
-    case "turn.error":
+    case "turn.error": {
       for (const b of state.turnBubbles) if (b.caret) b.caret.remove();
       state.turnBubbles = [];
-      appendMessage("assistant", `⚠ ${e.error}`, null);
+      const errBubble = appendMessage("assistant", `⚠ ${e.error}`, null);
+      errBubble?.closest(".msg")?.classList.add("msg-error");
+      if (oursTurn && state.lastUserText) {
+        addLabelButton(`↻ ${t("turn.retryNow")}`, () => retryLastTurn(), state.lastUserText);
+      }
       void notifyDesktop(t("notify.turnFailed"), String(e.error ?? "").slice(0, 140), { urgent: true });
       break;
+    }
     case "turn.continuing":
       appendTurnNote(
         t(e.kind === "todos" ? "turn.noteTodos" : "turn.noteSteps", String(e.step), String(e.ceiling)),
@@ -5334,9 +5370,13 @@ function providerForm(name, pc, isNew) {
   const form = document.createElement("div");
   form.className = "pform";
   const auth = pc?.auth ?? {};
+  const hasResolvedAuth = auth.resolved === true && auth.source !== "none";
   // "mock" remains a test-only kind: expose it in the kind <select> only when
   // the entry already uses it (custom/local configs)
   const mockOption = `<option value="mock">${esc(t("prov.mock"))}</option>`;
+  const initialDefaultModel =
+    pc?.default_model ?? (name && name === ns.defaultProvider ? ns.defaultModel : "") ?? "";
+  const alreadyDefault = !!name && name === ns.defaultProvider;
   form.innerHTML = `
     ${isNew ? `<div class="field-row"><label>${esc(t("prov.name"))}</label><input class="pf-name" type="text" spellcheck="false" placeholder="${esc(t("prov.namePh"))}" /></div>` : ""}
     <div class="field-row"><label>${esc(t("prov.kind"))}</label>
@@ -5346,7 +5386,9 @@ function providerForm(name, pc, isNew) {
         ${pc?.kind === "mock" ? mockOption : ""}
       </select></div>
     <div class="field-row"><label>${esc(t("prov.endpoint"))}</label><input class="pf-url" type="text" spellcheck="false" placeholder="${esc(t("prov.endpointPh"))}" /></div>
+    <div class="field-row"><label>${esc(t("prov.defaultModel"))}</label><input class="pf-defmodel" type="text" spellcheck="false" placeholder="${esc(t("prov.defaultModelPh"))}" /></div>
     <div class="field-row"><label>${esc(t("prov.apiKey"))}</label><input class="pf-key" type="password" autocomplete="new-password" placeholder="${auth.resolved ? esc(t("prov.keySet")) : esc(t("prov.keyUnset"))}" /></div>
+    <div class="pf-keyhint dim"${hasResolvedAuth ? "" : " hidden"}>${esc(t("prov.usingSavedKey"))}</div>
     <label class="pf-clear"><input type="checkbox" class="pf-clearbox" /> ${esc(t("prov.clearKey"))}</label>
     <div class="pf-probe-row">
       <button type="button" class="pf-probe ghost small">${esc(t("prov.fetchModels"))}</button>
@@ -5356,17 +5398,22 @@ function providerForm(name, pc, isNew) {
     <div class="form-error" hidden></div>
     <div class="pop-actions">
       <button type="button" class="pf-save">${esc(t("prov.save"))}</button>
+      ${alreadyDefault ? "" : `<button type="button" class="pf-default ghost">${esc(t("prov.setDefault"))}</button>`}
       <button type="button" class="ghost pf-cancel">${esc(t("prov.cancel"))}</button>
     </div>`;
   const kindSel = form.querySelector(".pf-kind");
   const urlInput = form.querySelector(".pf-url");
+  const defModelInput = form.querySelector(".pf-defmodel");
   const keyInput = form.querySelector(".pf-key");
+  const keyHint = form.querySelector(".pf-keyhint");
+  const clearBox = form.querySelector(".pf-clearbox");
   const probeBtn = form.querySelector(".pf-probe");
   const probeStatus = form.querySelector(".pf-probe-status");
   const modelsBox = form.querySelector(".pf-models");
   const errBox = form.querySelector(".form-error");
   kindSel.value = pc?.kind ?? "openai_compatible";
   urlInput.value = pc?.base_url ?? "";
+  defModelInput.value = initialDefaultModel;
   const nameInput = form.querySelector(".pf-name");
   if (nameInput) nameInput.value = name ?? "";
 
@@ -5375,6 +5422,24 @@ function providerForm(name, pc, isNew) {
   const setError = (msg) => {
     errBox.textContent = msg || "";
     errBox.hidden = !msg;
+  };
+
+  const updateKeyHint = () => {
+    if (!keyHint) return;
+    keyHint.hidden =
+      !hasResolvedAuth || clearBox.checked || keyInput.value.trim() !== "";
+  };
+  const currentName = () =>
+    isNew ? (nameInput?.value ?? "").trim() : name;
+
+  const markSelectedModelRow = () => {
+    const wanted = defModelInput.value.trim();
+    for (const row of modelsBox.querySelectorAll(".pf-modelrow")) {
+      row.classList.toggle(
+        "selected",
+        row.querySelector(".pm-name")?.textContent === wanted,
+      );
+    }
   };
 
   let probeTimer = null;
@@ -5390,14 +5455,21 @@ function providerForm(name, pc, isNew) {
     probeStatus.textContent = t("prov.probing");
     modelsBox.innerHTML = "";
     try {
-      const res = await rpc("models.probe", {
+      const probeName = currentName();
+      const key = keyInput.value.trim();
+      // Blank API key + saved provider: the server reuses the stored secret
+      // (never sent back to the browser), unless the clear box is checked.
+      const payload = {
         kind: kindSel.value,
         base_url: url,
-        ...(keyInput.value.trim() ? { api_key: keyInput.value.trim() } : {}),
-      });
+        ...(probeName ? { name: probeName } : {}),
+        ...(key ? { api_key: key } : {}),
+        ...(clearBox.checked ? { clear_api_key: true } : {}),
+      };
+      const res = await rpc("models.probe", payload);
       const models = res.models ?? [];
       if (res.error) {
-        probeStatus.textContent = "";
+        probeStatus.textContent = t("prov.probeFailed");
         setError(res.error);
         return;
       }
@@ -5407,42 +5479,57 @@ function providerForm(name, pc, isNew) {
       }
       probeStatus.textContent = t("prov.probeOk", models.length);
       for (const m of models) {
-        // informational only: the model is chosen in the composer picker, not here
-        const row = document.createElement("div");
+        // Clicking a model fills the default-model field; actual model
+        // selection happens per session in the composer picker.
+        const row = document.createElement("button");
+        row.type = "button";
         row.className = "pf-modelrow";
+        row.title = t("prov.useAsDefaultModel");
         const ctxBits = [];
         if (m.contextTokens) ctxBits.push(`${Math.round(m.contextTokens / 1000)}k`);
         row.innerHTML = `<span class="pm-name">${esc(m.id)}</span><span class="pm-meta">${esc(ctxBits.join(" · "))}</span>`;
+        row.addEventListener("click", () => {
+          defModelInput.value = m.id;
+          markSelectedModelRow();
+        });
         modelsBox.appendChild(row);
       }
+      markSelectedModelRow();
     } catch (err) {
-      probeStatus.textContent = "";
+      probeStatus.textContent = t("prov.probeFailed");
       setError(err.message);
     }
   }
-  probeBtn.addEventListener("click", probeModels);
-  kindSel.addEventListener("change", () => {
+  const scheduleProbe = (ms) => {
     clearTimeout(probeTimer);
-    probeTimer = setTimeout(() => void probeModels(), 200);
+    probeTimer = setTimeout(() => void probeModels(), ms);
+  };
+  probeBtn.addEventListener("click", () => void probeModels());
+  kindSel.addEventListener("change", () => scheduleProbe(200));
+  defModelInput.addEventListener("input", markSelectedModelRow);
+  clearBox.addEventListener("change", () => {
+    updateKeyHint();
+    scheduleProbe(200);
   });
   // auto-refresh shortly after the endpoint/kind/key settles
   for (const el of [urlInput, kindSel, keyInput]) {
     el.addEventListener("input", () => {
-      clearTimeout(probeTimer);
-      probeTimer = setTimeout(() => void probeModels(), 800);
+      updateKeyHint();
+      scheduleProbe(800);
     });
     el.addEventListener("change", () => {
-      clearTimeout(probeTimer);
-      probeTimer = setTimeout(() => void probeModels(), 200);
+      updateKeyHint();
+      scheduleProbe(200);
     });
   }
+  updateKeyHint();
 
   form.querySelector(".pf-cancel").addEventListener("click", () => {
     providerOpen = "";
     renderSettingsSection("providers");
   });
-  form.querySelector(".pf-save").addEventListener("click", async () => {
-    const finalName = isNew ? (nameInput?.value ?? "").trim() : name;
+  async function saveProvider(makeDefault) {
+    const finalName = currentName();
     if (!finalName) {
       setError(t("prov.badName"));
       toast(t("prov.badName"), "err");
@@ -5454,20 +5541,32 @@ function providerForm(name, pc, isNew) {
       toast(t("prov.badUrl"), "err");
       return;
     }
-    // default_model is intentionally not sent: the model is picked per session
-    // in the composer picker (omitting the key preserves any existing value)
+    const defaultModel = defModelInput.value.trim();
+    if (makeDefault && defaultModel === "") {
+      setError(t("prov.defaultNeedsModel"));
+      toast(t("prov.defaultNeedsModel"), "err");
+      return;
+    }
     const payload = {
       name: finalName,
       kind: kindSel.value,
       base_url: url,
+      default_model: defaultModel,
     };
+    if (makeDefault) payload.set_default = true;
     const key = keyInput.value.trim();
     if (key !== "") payload.api_key = key;
-    if (form.querySelector(".pf-clearbox").checked) payload.clear_api_key = true;
+    if (clearBox.checked) payload.clear_api_key = true;
     try {
       const res = await rpc("config.provider.set", payload);
       setError("");
-      toast(t("toast.providerSaved", res.provider.name), "ok");
+      toast(
+        t(
+          res.default_provider ? "toast.providerDefaultSet" : "toast.providerSaved",
+          res.provider.name,
+        ),
+        "ok",
+      );
       ns.loaded = false;
       providerOpen = "";
       await ensureNsConfig();
@@ -5476,7 +5575,10 @@ function providerForm(name, pc, isNew) {
       setError(err.message);
       toast(t("toast.saveFailed", err.message), "err");
     }
-  });
+  }
+  form.querySelector(".pf-save").addEventListener("click", () => void saveProvider(false));
+  const defBtn = form.querySelector(".pf-default");
+  if (defBtn) defBtn.addEventListener("click", () => void saveProvider(true));
   return form;
 }
 
@@ -7466,12 +7568,22 @@ function renderModelChip() {
 // ---------------------------------------------------------------------------
 let mpFilterBound = false;
 let mpOpenGen = 0;
+let mpReload = null;
+
+function mpNote(box, text, cls = "") {
+  const note = document.createElement("div");
+  note.className = `mp-note${cls ? ` ${cls}` : ""}`;
+  note.textContent = text;
+  box.appendChild(note);
+  return note;
+}
 
 async function openModelPopover() {
   const pop = $("#model-pop");
   if (!pop.hidden) {
     pop.hidden = true;
     mpOpenGen += 1;
+    mpReload = null;
     return;
   }
   closeAllPops();
@@ -7485,48 +7597,102 @@ async function openModelPopover() {
     model: state.draft.model || state.currentSession?.model || "",
   };
   const names = usableProviderNames();
-  // Only providers that actually answer with models are shown. A slow or
-  // unreachable server must not stall the popover or leave an empty group.
-  const listModels = (name) => Promise.race([
-    rpc("models.list", { provider: name }),
-    new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 2_500)),
-  ]);
-  for (const name of names) {
-    const box = document.createElement("div");
-    box.className = "mp-grp";
+
+  const showGroupError = (box, message) => {
+    const old = box.querySelector(".mp-note");
+    if (old) old.remove();
+    box.classList.remove("mp-loading");
+    box.classList.add("mp-failed");
+    const note = document.createElement("div");
+    note.className = "mp-note mp-error";
+    const text = document.createElement("span");
+    text.className = "mp-err-text";
+    text.textContent = `${t("mp.unreachable")}: ${message}`;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "mp-retry";
+    retry.textContent = `↻ ${t("mp.retry")}`;
+    retry.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (gen === mpOpenGen) loadGroup(box.dataset.provider ?? "", box);
+    });
+    note.append(text, retry);
+    box.appendChild(note);
+    applyMpFilter();
+  };
+
+  const loadGroup = (name, box) => {
+    const seq = String((Number(box.dataset.seq) || 0) + 1);
+    box.dataset.seq = seq;
+    box.classList.remove("mp-failed");
+    box.classList.add("mp-loading");
+    for (const row of box.querySelectorAll(".mp-row, .mp-note")) row.remove();
+    mpNote(box, t("mp.loading"), "mp-loading");
+    applyMpFilter();
     const pc = ns.providers[name] ?? {};
-    const known = providerKnown(name, pc.base_url, pc.kind);
-    box.innerHTML = `<div class="mp-group">${providerTile(name, known?.color ?? "#8a8a94", pc.base_url, pc.kind)}<span>${esc(name)}</span></div>`;
-    list.appendChild(box);
-    listModels(name)
+    // Keep the popover responsive even when a provider endpoint hangs; the
+    // group shows a visible error with per-provider retry instead of vanishing.
+    const timeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("__timeout__")), 4_000));
+    Promise.race([rpc("models.list", { provider: name }), timeout])
       .then((res) => {
-        if (gen !== mpOpenGen || pop.hidden) return;
-        const models = res?.error ? [] : (res?.models ?? []);
-        if (models.length === 0) { box.remove(); return; }
-        for (const m of models) mpRow(box, name, m.id, cur, m.contextTokens);
+        if (gen !== mpOpenGen || box.dataset.seq !== seq) return;
+        if (res?.error) throw new Error(res.error);
+        const models = res?.models ?? [];
+        const loadingNote = box.querySelector(".mp-note");
+        box.classList.remove("mp-loading", "mp-failed");
+        if (loadingNote) loadingNote.remove();
+        if (models.length === 0) {
+          mpNote(box, t("mp.noModels"), "mp-empty");
+          applyMpFilter();
+          return;
+        }
+        for (const m of models) mpRow(box, name, m.id, cur, m.contextTokens, pc.default_model);
         applyMpFilter();
       })
-      .catch(() => {
-        if (gen === mpOpenGen && !pop.hidden) box.remove();
+      .catch((err) => {
+        if (gen !== mpOpenGen || box.dataset.seq !== seq) return;
+        const raw = err?.message === "__timeout__" ? t("mp.timeout") : (err?.message ?? String(err));
+        showGroupError(box, raw);
       });
-  }
+  };
+
+  const rebuild = () => {
+    list.innerHTML = "";
+    for (const name of names) {
+      const box = document.createElement("div");
+      box.className = "mp-grp";
+      box.dataset.provider = name;
+      const pc = ns.providers[name] ?? {};
+      const known = providerKnown(name, pc.base_url, pc.kind);
+      const isDefault = name === ns.defaultProvider;
+      box.innerHTML = `<div class="mp-group">${providerTile(name, known?.color ?? "#8a8a94", pc.base_url, pc.kind)}<span class="mp-gname">${esc(name)}</span>${isDefault ? `<small class="mp-gdef">${esc(t("prov.default"))}</small>` : ""}</div>`;
+      list.appendChild(box);
+      loadGroup(name, box);
+    }
+    applyMpFilter();
+  };
+  mpReload = rebuild;
   if (!mpFilterBound) {
     mpFilterBound = true;
     $("#mp-search").addEventListener("input", applyMpFilter);
   }
-  applyMpFilter();
+  rebuild();
   pop.hidden = false;
   $("#mp-search").focus();
 }
 
-function mpRow(box, provider, model, cur, contextTokens) {
+function mpRow(box, provider, model, cur, contextTokens, providerDefault) {
   const b = document.createElement("button");
   b.type = "button";
-  b.className = "mp-row";
-  const label = model === "" ? t("ns.modelDefault") : model;
   const selected = provider === cur.provider && model === cur.model;
+  const isDefaultModel = !!providerDefault && model === providerDefault;
+  b.className = `mp-row${selected ? " is-current" : ""}`;
+  if (selected) b.setAttribute("aria-current", "true");
+  const label = model === "" ? t("ns.modelDefault") : model;
   b.innerHTML =
     `<span class="mp-name">${esc(label)}</span>` +
+    (isDefaultModel ? `<span class="mp-defbadge">${esc(t("ns.modelDefault"))}</span>` : "") +
     (contextTokens ? `<span class="mp-badge">${Math.round(contextTokens / 1000)}k</span>` : "") +
     `<span class="mp-check">${selected ? "✓" : ""}</span>`;
   b.dataset.search = `${provider} ${model}`.toLowerCase();
@@ -8470,6 +8636,7 @@ async function undoLastTurn() {
 async function sendTurn(text, atts) {
   const input = $("#input");
   let id = state.sessionId;
+  const turnErrorBaseline = state.turnErrorCount ?? 0;
   setBusy(true);
   try {
     if (!id) {
@@ -8542,14 +8709,27 @@ async function sendTurn(text, atts) {
       state.busySessionId = id ?? state.sessionId;
       return;
     }
-    document.querySelector('#transcript .msg[data-opt="1"]')?.remove();
-    // nothing was sent: give the images back to the composer
+    // Keep the user's bubble/instruction visible (never silently drop it)
+    // and give the text + attachments back to the composer so retry is easy.
     if (atts.length > 0) {
       state.pendingAttachments = atts;
       renderAttachStrip();
     }
-    toast(t("toast.sendFailed", err.message), "err");
+    if (input.value.trim() === "") {
+      input.value = text;
+      autoSize(input);
+    }
     setBusy(false);
+    const shownByEvent = () => (state.turnErrorCount ?? 0) > turnErrorBaseline;
+    if (shownByEvent()) return; // turn.error already rendered the failure inline
+    // The provider's error event travels over WebSocket and may land just
+    // after the HTTP reply; only render a fallback when no event showed up.
+    setTimeout(() => {
+      if (shownByEvent()) return;
+      const fallback = appendMessage("assistant", `⚠ ${msg}`, null);
+      fallback?.closest(".msg")?.classList.add("msg-error");
+      toast(t("toast.sendFailed", msg), "err");
+    }, 80);
   }
 }
 
@@ -9107,6 +9287,9 @@ function boot() {
   });
   $("#model-chip").addEventListener("click", () => void openModelPopover());
   $("#mp-settings").addEventListener("click", () => openSettingsModal("providers"));
+  $("#mp-refresh").addEventListener("click", () => {
+    if (typeof mpReload === "function") mpReload();
+  });
 
   // close popovers / context menu on outside click, scroll or resize
   document.addEventListener("click", (ev) => {

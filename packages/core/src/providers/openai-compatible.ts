@@ -11,6 +11,7 @@ import {
   assertOk,
   authHeaders,
   consumeSse,
+  providerNetworkError,
 } from "./base.js";
 
 /**
@@ -54,24 +55,38 @@ export class OpenAiCompatibleProvider implements Provider {
     const includeUsage = this.cfg.stream_options !== false;
     if (includeUsage) body["stream_options"] = { include_usage: true };
 
-    const post = (payload: Record<string, unknown>): Promise<Response> =>
-      fetch(`${this.baseUrl()}/chat/completions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders(this.secret) },
-        body: JSON.stringify(payload),
-        signal: params.signal ?? AbortSignal.timeout(300_000),
-      });
+    const post = async (payload: Record<string, unknown>): Promise<Response> => {
+      try {
+        return await fetch(`${this.baseUrl()}/chat/completions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders(this.secret) },
+          body: JSON.stringify(payload),
+          signal: params.signal ?? AbortSignal.timeout(300_000),
+        });
+      } catch (err) {
+        if (params.signal?.aborted) throw err;
+        throw providerNetworkError(this.id, params.model, this.baseUrl(), err);
+      }
+    };
     let res = await post(body);
+    let preReadBody: string | undefined;
     if (!res.ok && includeUsage && (res.status === 400 || res.status === 422)) {
+      // Keep the already-read error body: assertOk must not try to read the
+      // consumed stream again (that used to surface a bare "HTTP 400").
       const detail = await res.text().catch(() => "");
       if (/stream_options/i.test(detail)) {
         log.warn(`${this.id}: server rejected stream_options — retrying without usage stats`);
         const retry = { ...body };
         delete retry["stream_options"];
         res = await post(retry);
+      } else {
+        preReadBody = detail;
       }
     }
-    await assertOk(res, this.id);
+    await assertOk(res, this.id, {
+      ...(preReadBody !== undefined ? { body: preReadBody } : {}),
+      model: params.model,
+    });
     if (!res.body) throw new ProviderError("empty response body", 200, this.id);
 
     let usage: ChatResult["usage"] | undefined;
@@ -178,11 +193,16 @@ export class OpenAiCompatibleProvider implements Provider {
 
   async listModels(): Promise<ModelInfo[]> {
     try {
-      const res = await fetch(`${this.baseUrl()}/models`, {
-        method: "GET",
-        headers: authHeaders(this.secret),
-        signal: AbortSignal.timeout(10_000),
-      });
+      let res: Response;
+      try {
+        res = await fetch(`${this.baseUrl()}/models`, {
+          method: "GET",
+          headers: authHeaders(this.secret),
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch (err) {
+        throw providerNetworkError(this.id, undefined, this.baseUrl(), err);
+      }
       await assertOk(res, this.id);
       const data = (await res.json()) as {
         data?: Array<Record<string, unknown>>;

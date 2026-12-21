@@ -859,6 +859,12 @@ export function writeProviderToDisk(
   }
 
   providers[name] = entry;
+  // The top-level default_model mirrors the default provider's default_model
+  // so the two never drift when the user edits that provider in Settings.
+  if (doc["default_provider"] === name && patch.default_model !== undefined) {
+    if (patch.default_model === "") delete doc["default_model"];
+    else doc["default_model"] = patch.default_model;
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
   fs.writeFileSync(tmp, stringifyYaml(doc), { mode: 0o600 });
@@ -868,6 +874,61 @@ export function writeProviderToDisk(
     entry["kind"] = "openai_compatible";
   }
   return entry as unknown as ProviderConfig;
+}
+
+/**
+ * Persist the default provider + its default model atomically:
+ * top-level `default_provider` / `default_model` mirror the chosen provider's
+ * `default_model` in the same YAML write. Built-in providers that are not
+ * materialized in config.yaml yet are written from the safe defaults (never
+ * secrets). Returns the values actually written.
+ */
+export function writeDefaultProviderToDisk(
+  provider: string,
+  model?: string,
+  options: LoadConfigOptions = {},
+): { provider: string; model: string } {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(provider)) {
+    throw new Error(`invalid provider name: ${provider}`);
+  }
+  const file = configFilePath(options.configFile);
+  let doc: Record<string, unknown> = {};
+  if (fs.existsSync(file)) {
+    const parsed = parseYaml(fs.readFileSync(file, "utf8"));
+    if (parsed !== null && parsed !== undefined) {
+      if (!isPlainObject(parsed)) throw new Error(`config file must be a YAML mapping: ${file}`);
+      doc = parsed;
+    }
+  }
+  const providers = isPlainObject(doc["providers"])
+    ? { ...(doc["providers"] as Record<string, unknown>) }
+    : {};
+  let entry: Record<string, unknown>;
+  if (isPlainObject(providers[provider])) {
+    entry = { ...(providers[provider] as Record<string, unknown>) };
+  } else if (provider in DEFAULT_CONFIG.providers) {
+    entry = structuredClone(DEFAULT_CONFIG.providers[provider]) as unknown as Record<string, unknown>;
+  } else {
+    throw new Error(`unknown provider: ${provider}`);
+  }
+  const requested = typeof model === "string" ? model.trim() : "";
+  const existing =
+    typeof entry["default_model"] === "string" ? (entry["default_model"] as string).trim() : "";
+  const resolved = requested !== "" ? requested : existing;
+  if (resolved === "") {
+    throw new Error(`default model is required for provider "${provider}"`);
+  }
+  entry["default_model"] = resolved;
+  providers[provider] = entry;
+  doc["providers"] = providers;
+  doc["default_provider"] = provider;
+  doc["default_model"] = resolved;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, stringifyYaml(doc), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  log.info(`default provider set: ${provider}`);
+  return { provider, model: resolved };
 }
 
 /**

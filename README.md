@@ -84,8 +84,9 @@ premises you want to survive closing a conversation.
 - **Providers.** OpenAI-compatible APIs (OpenAI, OpenRouter, NVIDIA, vLLM,
   llama.cpp …), Anthropic, and keyless local endpoints. Set endpoints, default
   models and the default provider from Settings; stored API keys are reused
-  without being shown again. The model picker keeps loading and error states
-  with per-provider retry and global refresh.
+  without being shown again. The model picker lists only models available right
+  now and hides providers that cannot be reached, with a global refresh. Tool
+  names are normalized for providers that reject dots in function names.
 - **Frontends.** Full-screen TUI; web UI with session list, model pickers, diff
   cards, permission modes, context gauge and file preview (images, audio, video,
   PDF, Markdown, CSV/JSON, Word/Excel/PowerPoint); Electron app as deb / AppImage /

@@ -1092,11 +1092,13 @@ try {
     try {
       await openModelPopover();
       await sleep(500);
-      const groups = [...document.querySelectorAll('#mp-list .mp-grp')];
+      const groups = [...document.querySelectorAll('#mp-list .mp-grp:not(.mp-empty-state)')];
       const rows = document.querySelectorAll('#mp-list .mp-row').length;
       const errorNotes = [...document.querySelectorAll('#mp-list .mp-note.mp-error')];
+      const listText = document.querySelector('#mp-list')?.textContent ?? '';
       const blankGroups = groups.filter((g) =>
         !g.querySelector('.mp-row') && !g.querySelector('.mp-note:not([hidden])')).length;
+      const emptyStateBefore = document.querySelectorAll('#mp-list .mp-empty-state').length;
       const retry = document.querySelector('#mp-list .mp-retry');
       const loadingLeft = document.querySelectorAll('#mp-list .mp-note.mp-loading').length;
       const refreshBtn = !!document.querySelector('#mp-refresh');
@@ -1104,11 +1106,19 @@ try {
       document.querySelector('#mp-refresh')?.click();
       await sleep(500);
       const refreshReloaded = calls >= callsBeforeRefresh + 2;
+      const afterRefresh = {
+        groups: document.querySelectorAll('#mp-list .mp-grp:not(.mp-empty-state)').length,
+        rows: document.querySelectorAll('#mp-list .mp-row').length,
+        emptyState: document.querySelectorAll('#mp-list .mp-empty-state').length,
+        retry: !!document.querySelector('#mp-list .mp-empty-state .mp-retry'),
+        errorNotes: document.querySelectorAll('#mp-list .mp-note.mp-error').length,
+      };
       document.querySelector('#model-pop').hidden = true;
       return {
         copyBtn: !!copyBtn, copyTitle, animated, c1, c2, c3, overlayOpen,
         groups: groups.length, rows, blankGroups, loadingLeft, retry: !!retry,
         errorNotes: errorNotes.length, errorText: errorNotes[0]?.textContent ?? '',
+        listText, emptyStateBefore, afterRefresh,
         refreshBtn, refreshReloaded,
       };
     } finally {
@@ -1120,9 +1130,12 @@ try {
       /コピー|Copy/i.test(uiPolish.copyTitle) &&
       uiPolish?.c1 === '1 / 2' && uiPolish?.c2 === '2 / 2' && uiPolish?.c3 === '1 / 2' &&
       uiPolish?.overlayOpen === true && uiPolish?.rows === 1 &&
-      uiPolish?.groups === 2 && uiPolish?.blankGroups === 0 &&
-      uiPolish?.errorNotes === 1 && uiPolish?.errorText.includes('offline') &&
-      uiPolish?.retry === true && uiPolish?.loadingLeft === 0 &&
+      uiPolish?.groups === 1 && uiPolish?.blankGroups === 0 &&
+      uiPolish?.errorNotes === 0 && !uiPolish?.listText.includes('offline') &&
+      uiPolish?.emptyStateBefore === 0 && uiPolish?.retry === false &&
+      uiPolish?.afterRefresh?.emptyState === 1 && uiPolish?.afterRefresh?.retry === true &&
+      uiPolish?.afterRefresh?.rows === 0 && uiPolish?.afterRefresh?.errorNotes === 0 &&
+      uiPolish?.loadingLeft === 0 &&
       uiPolish?.refreshBtn === true && uiPolish?.refreshReloaded === true,
     "user copy button, gallery arrows and available-only model picker work",
     JSON.stringify(uiPolish),

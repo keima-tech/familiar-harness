@@ -2,6 +2,7 @@ import { messageAttachments, type ChatMessage, type ModelInfo } from "@familiar/
 import type { ProviderConfig } from "../config.js";
 import { log } from "../logger.js";
 import { repairToolArguments } from "./tool-args.js";
+import { buildToolNameMap } from "./tool-names.js";
 import {
   type ChatParams,
   type ChatResult,
@@ -35,9 +36,12 @@ export class OpenAiCompatibleProvider implements Provider {
   }
 
   async chat(params: ChatParams, onChunk: (c: ProviderChunk) => void): Promise<ChatResult> {
+    // Tool names on the wire must match [A-Za-z0-9_-]{1,64}; canonical names
+    // (ui.screenshot, long MCP names) are mapped there and back on tool calls.
+    const toolNames = buildToolNameMap((params.tools ?? []).map((t) => t.name));
     const body: Record<string, unknown> = {
       model: params.model,
-      messages: this.toWireMessages(params),
+      messages: this.toWireMessages(params, toolNames),
       stream: true,
     };
     if (params.temperature !== undefined) body["temperature"] = params.temperature;
@@ -47,7 +51,11 @@ export class OpenAiCompatibleProvider implements Provider {
     if (params.tools && params.tools.length > 0) {
       body["tools"] = params.tools.map((t) => ({
         type: "function",
-        function: { name: t.name, description: t.description, parameters: t.parameters },
+        function: {
+          name: toolNames.toWire(t.name),
+          description: t.description,
+          parameters: t.parameters,
+        },
       }));
     }
     // Request usage stats on the stream by default (tok/s in the GUI). Some
@@ -117,12 +125,14 @@ export class OpenAiCompatibleProvider implements Provider {
       }
       for (const tc of delta?.tool_calls ?? []) {
         if (tc.index === undefined) continue;
+        const canonicalName =
+          tc.function?.name !== undefined ? toolNames.toCanonical(tc.function.name) : undefined;
         if (tc.id !== undefined || tc.function?.name !== undefined) {
           onChunk({
             type: "tool_call_start",
             index: tc.index,
             id: tc.id,
-            name: tc.function?.name,
+            name: canonicalName,
           });
         }
         if (tc.function?.arguments) {
@@ -131,7 +141,7 @@ export class OpenAiCompatibleProvider implements Provider {
             index: tc.index,
             argumentsDelta: tc.function.arguments,
             id: tc.id,
-            name: tc.function?.name,
+            name: canonicalName,
           });
         }
       }
@@ -145,7 +155,10 @@ export class OpenAiCompatibleProvider implements Provider {
     return { stopReason, usage };
   }
 
-  private toWireMessages(params: ChatParams): OpenAiMessage[] {
+  private toWireMessages(
+    params: ChatParams,
+    toolNames: ReturnType<typeof buildToolNameMap>,
+  ): OpenAiMessage[] {
     const messages: OpenAiMessage[] = [];
     if (params.system) messages.push({ role: "system", content: params.system });
     for (const msg of params.messages) {
@@ -176,7 +189,10 @@ export class OpenAiCompatibleProvider implements Provider {
             type: "function",
             // a truncated/legacy arguments string would make the provider
             // reject the whole request with HTTP 400 — repair it on the way out
-            function: { name: tc.name, arguments: repairToolArguments(tc.arguments) },
+            function: {
+              name: toolNames.toWire(tc.name),
+              arguments: repairToolArguments(tc.arguments),
+            },
           }));
         }
         messages.push(wire);

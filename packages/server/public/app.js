@@ -7598,66 +7598,87 @@ async function openModelPopover() {
   };
   const names = usableProviderNames();
 
-  const showGroupError = (box, message) => {
-    const old = box.querySelector(".mp-note");
-    if (old) old.remove();
-    box.classList.remove("mp-loading");
-    box.classList.add("mp-failed");
-    const note = document.createElement("div");
-    note.className = "mp-note mp-error";
-    const text = document.createElement("span");
-    text.className = "mp-err-text";
-    text.textContent = `${t("mp.unreachable")}: ${message}`;
+  let failed = 0;
+
+  const updateMpEmpty = () => {
+    if (gen !== mpOpenGen) return;
+    const existing = list.querySelector(".mp-empty-state");
+    const pending = list.querySelector('.mp-grp[data-pending="1"]');
+    const shown = list.querySelector(".mp-grp:not(.mp-empty-state)");
+    if (pending || shown) {
+      if (existing) existing.remove();
+      applyMpFilter();
+      return;
+    }
+    if (existing) {
+      applyMpFilter();
+      return;
+    }
+    // Every provider failed or returned no models: one quiet empty state
+    // with a reload button instead of per-provider error notes.
+    const box = document.createElement("div");
+    box.className = "mp-grp mp-empty-state";
+    const note = mpNote(box, failed > 0 ? t("mp.unreachable") : t("mp.noModels"), "mp-empty");
     const retry = document.createElement("button");
     retry.type = "button";
     retry.className = "mp-retry";
     retry.textContent = `↻ ${t("mp.retry")}`;
     retry.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      if (gen === mpOpenGen) loadGroup(box.dataset.provider ?? "", box);
+      if (gen === mpOpenGen) rebuild();
     });
-    note.append(text, retry);
-    box.appendChild(note);
+    note.appendChild(retry);
+    list.appendChild(box);
     applyMpFilter();
+  };
+
+  const finishGroup = (box, ok) => {
+    delete box.dataset.pending;
+    if (!ok) {
+      failed += 1;
+      box.remove();
+    }
+    updateMpEmpty();
   };
 
   const loadGroup = (name, box) => {
     const seq = String((Number(box.dataset.seq) || 0) + 1);
     box.dataset.seq = seq;
+    box.dataset.pending = "1";
     box.classList.remove("mp-failed");
     box.classList.add("mp-loading");
     for (const row of box.querySelectorAll(".mp-row, .mp-note")) row.remove();
     mpNote(box, t("mp.loading"), "mp-loading");
-    applyMpFilter();
+    updateMpEmpty();
     const pc = ns.providers[name] ?? {};
-    // Keep the popover responsive even when a provider endpoint hangs; the
-    // group shows a visible error with per-provider retry instead of vanishing.
+    // A provider whose endpoint hangs fails fast after 4s; unavailable
+    // providers are hidden from the list instead of showing an error note.
     const timeout = new Promise((_, reject) =>
       setTimeout(() => reject(new Error("__timeout__")), 4_000));
     Promise.race([rpc("models.list", { provider: name }), timeout])
       .then((res) => {
-        if (gen !== mpOpenGen || box.dataset.seq !== seq) return;
+        if (gen !== mpOpenGen || !box.isConnected || box.dataset.seq !== seq) return;
         if (res?.error) throw new Error(res.error);
         const models = res?.models ?? [];
-        const loadingNote = box.querySelector(".mp-note");
+        for (const row of box.querySelectorAll(".mp-row, .mp-note")) row.remove();
         box.classList.remove("mp-loading", "mp-failed");
-        if (loadingNote) loadingNote.remove();
         if (models.length === 0) {
-          mpNote(box, t("mp.noModels"), "mp-empty");
-          applyMpFilter();
+          finishGroup(box, false);
           return;
         }
         for (const m of models) mpRow(box, name, m.id, cur, m.contextTokens, pc.default_model);
-        applyMpFilter();
+        delete box.dataset.pending;
+        updateMpEmpty();
       })
-      .catch((err) => {
-        if (gen !== mpOpenGen || box.dataset.seq !== seq) return;
-        const raw = err?.message === "__timeout__" ? t("mp.timeout") : (err?.message ?? String(err));
-        showGroupError(box, raw);
+      .catch(() => {
+        if (gen !== mpOpenGen || !box.isConnected || box.dataset.seq !== seq) return;
+        box.classList.remove("mp-loading");
+        finishGroup(box, false);
       });
   };
 
   const rebuild = () => {
+    failed = 0;
     list.innerHTML = "";
     for (const name of names) {
       const box = document.createElement("div");
@@ -7670,6 +7691,7 @@ async function openModelPopover() {
       list.appendChild(box);
       loadGroup(name, box);
     }
+    if (names.length === 0) updateMpEmpty();
     applyMpFilter();
   };
   mpReload = rebuild;

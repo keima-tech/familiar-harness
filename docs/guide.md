@@ -109,10 +109,15 @@ that provider the one new sessions use. Keys entered here are stored in
 `~/.familiar/secrets/<name>.key` (0600) and are never sent back to the browser.
 
 The model chip above the composer opens the model picker. Connected providers
-are grouped, with loading and error notes shown in place and a retry button on
-each failed group; the refresh button reloads every group. Only models actually
-returned by the provider are listed. The current session's model is checked and
-each provider's default model is badged.
+are grouped and only models actually returned by the provider are listed;
+providers that cannot be reached (or return no models) are hidden instead of
+showing error notes. The refresh button reloads every group, and if nothing is
+available the picker shows a single empty state with a retry button. The current
+session's model is checked and each provider's default model is badged.
+
+Tool names are normalized on the wire for providers that restrict function
+names to letters, digits, `_` and `-` (for example `ui.screenshot` is sent as
+`ui_screenshot`), and responses are mapped back to the internal tool names.
 
 ### Skills
 

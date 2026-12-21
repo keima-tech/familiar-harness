@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.5 (2026-12-22)
+
+- **Fixed HTTP 400 “Function names must use 1 to 64 letters, digits,
+  underscores, or hyphens.”** Tool names are now normalized for the provider
+  wire (`ui.screenshot` → `ui_screenshot`) and mapped back to internal names on
+  returned tool calls, for both OpenAI-compatible and Anthropic providers. Long
+  or dotted MCP tool names are handled the same way.
+- **Model picker hides unavailable models.** Providers that fail, time out or
+  return no models no longer stay in the list with error notes; only available
+  groups are shown. If nothing is available the picker shows one empty state
+  with a retry button, and the refresh button still reloads all providers.
+
 ## v0.1.4 (2026-12-21)
 
 - **Choose the default provider in the UI.** Settings → Providers can edit a

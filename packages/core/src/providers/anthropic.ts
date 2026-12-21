@@ -2,6 +2,7 @@ import { messageAttachments, type ChatMessage, type ModelInfo } from "@familiar/
 import type { ProviderConfig } from "../config.js";
 import { log } from "../logger.js";
 import { repairToolArguments } from "./tool-args.js";
+import { buildToolNameMap } from "./tool-names.js";
 import {
   type ChatParams,
   type ChatResult,
@@ -40,12 +41,15 @@ export class AnthropicProvider implements Provider {
       .filter((s) => s !== "")
       .join("\n\n");
     const messages = split.messages;
+    // Normalize tool names for the wire (ui.screenshot → ui_screenshot) and map
+    // returned tool_use names back to the canonical internal names.
+    const toolNames = buildToolNameMap((params.tools ?? []).map((t) => t.name));
     const body: Record<string, unknown> = {
       model: params.model,
       // Anthropic requires an explicit ceiling.
       max_tokens: params.maxTokens ?? 8192,
       stream: true,
-      messages: toAnthropicMessages(messages),
+      messages: toAnthropicMessages(messages, toolNames),
     };
     // Prompt caching: mark the system prompt and the tool block as cacheable so
     // repeated turns re-read the same prefix at a fraction of the cost. The
@@ -66,7 +70,7 @@ export class AnthropicProvider implements Provider {
     }
     if (params.tools && params.tools.length > 0) {
       const tools: Record<string, unknown>[] = params.tools.map((t) => ({
-        name: t.name,
+        name: toolNames.toWire(t.name),
         description: t.description,
         input_schema: t.parameters,
       }));
@@ -127,7 +131,9 @@ export class AnthropicProvider implements Provider {
               type: "tool_call_start",
               index: event.index,
               id: event.content_block.id,
-              name: event.content_block.name,
+              name: event.content_block.name
+                ? toolNames.toCanonical(event.content_block.name)
+                : event.content_block.name,
             });
           }
           break;
@@ -220,7 +226,10 @@ function splitSystem(messages: ChatMessage[]): { system: string; messages: ChatM
 }
 
 /** Anthropic only accepts user/assistant roles; tool results become user blocks. */
-function toAnthropicMessages(messages: ChatMessage[]): AnthropicWireMessage[] {
+function toAnthropicMessages(
+  messages: ChatMessage[],
+  toolNames: ReturnType<typeof buildToolNameMap>,
+): AnthropicWireMessage[] {
   const wire: AnthropicWireMessage[] = [];
   for (const msg of messages) {
     if (msg.role === "user" || msg.role === "assistant") {
@@ -236,7 +245,7 @@ function toAnthropicMessages(messages: ChatMessage[]): AnthropicWireMessage[] {
           content.push({
             type: "tool_use",
             id: tc.id,
-            name: tc.name,
+            name: toolNames.toWire(tc.name),
             input: safeParse(tc.arguments),
           });
         }

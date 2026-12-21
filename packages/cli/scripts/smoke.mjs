@@ -702,6 +702,8 @@ console.log("— scenario I: web ui transport —");
       appJs.includes("pf-default") &&
       appJs.includes("clear_api_key") &&
       appJs.includes("mp-retry") &&
+      appJs.includes("mp-empty-state") &&
+      !appJs.includes("mp-error") &&
       appJs.includes("mp-refresh") &&
       appJs.includes("turnErrorCount") &&
       page.includes('id="mp-refresh"'),
@@ -3006,6 +3008,153 @@ console.log("— scenario: anthropic prompt caching —");
     captured?.tools?.[0]?.cache_control?.type === "ephemeral",
     "anthropic caches the tool block",
     JSON.stringify(captured?.tools ?? null).slice(0, 160),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: provider-safe tool names (dots rejected by OpenAI-compatible servers)
+// ---------------------------------------------------------------------------
+console.log("— scenario: provider-safe tool names —");
+{
+  const { OpenAiCompatibleProvider } = await import(
+    path.join(repoRoot, "packages/core/dist/providers/openai-compatible.js")
+  );
+  const { AnthropicProvider } = await import(
+    path.join(repoRoot, "packages/core/dist/providers/anthropic.js")
+  );
+  const { buildToolNameMap } = await import(
+    path.join(repoRoot, "packages/core/dist/providers/tool-names.js")
+  );
+  const wireRe = /^[A-Za-z0-9_-]{1,64}$/;
+  const longName = `mcp__a.server__${`x`.repeat(80)}`;
+  const map = buildToolNameMap(["ui.screenshot", "bash", "ui_screenshot", longName]);
+  assert(
+    map.toWire("ui.screenshot") === "ui_screenshot" &&
+      map.toCanonical("ui_screenshot") === "ui.screenshot" &&
+      map.toWire("ui_screenshot") === "ui_screenshot_2" &&
+      map.toCanonical("ui_screenshot_2") === "ui_screenshot" &&
+      map.toWire(longName).length <= 64 &&
+      wireRe.test(map.toWire(longName)) &&
+      map.toCanonical(map.toWire(longName)) === longName,
+    "tool-name map sanitizes dots/long names, resolves collisions and round-trips",
+    JSON.stringify({ dot: map.toWire("ui.screenshot"), dup: map.toWire("ui_screenshot"), long: map.toWire(longName) }),
+  );
+
+  const origFetch = globalThis.fetch;
+  let captured = null;
+  const chunks = [];
+  globalThis.fetch = async (_url, opts) => {
+    captured = JSON.parse(String(opts.body));
+    const frames = [
+      {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                { index: 0, id: "c1", function: { name: "ui_screenshot", arguments: "{}" } },
+              ],
+            },
+          },
+        ],
+      },
+      { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+    ];
+    const text = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") + "data: [DONE]\n\n";
+    return new Response(text, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+  try {
+    const p = new OpenAiCompatibleProvider(
+      { kind: "openai_compatible", base_url: "http://crucible.test/v1", auth: "none" },
+      "Crucible",
+      undefined,
+    );
+    await p.chat(
+      {
+        model: "mistral-5-nano",
+        system: "SYS",
+        messages: [
+          { role: "user", content: "hi" },
+          {
+            role: "assistant",
+            content: "",
+            toolCalls: [{ id: "old", name: "ui.screenshot", arguments: "{}" }],
+          },
+          { role: "tool", toolCallId: "old", content: "ok" },
+        ],
+        tools: [
+          { name: "ui.screenshot", description: "d", parameters: { type: "object" } },
+          { name: longName, description: "d", parameters: { type: "object" } },
+        ],
+      },
+      (c) => chunks.push(c),
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  const wireNames = (captured?.tools ?? []).map((t) => t.function?.name);
+  assert(
+    wireNames.length === 2 && wireNames.every((n) => wireRe.test(String(n))) &&
+      wireNames[0] === "ui_screenshot",
+    "OpenAI-compatible request advertises provider-safe tool names",
+    JSON.stringify(wireNames),
+  );
+  const assistantCall = captured?.messages?.find((m) => m.role === "assistant")?.tool_calls?.[0];
+  assert(
+    assistantCall?.function?.name === "ui_screenshot",
+    "OpenAI-compatible history rewrites assistant tool_call names to the wire name",
+    JSON.stringify(assistantCall),
+  );
+  const emitted = chunks.filter((c) => c.type === "tool_call_start" || c.type === "tool_call_delta");
+  assert(
+    emitted.length > 0 && emitted.every((c) => c.name === "ui.screenshot"),
+    "OpenAI-compatible tool calls map back to the canonical name",
+    JSON.stringify(emitted),
+  );
+
+  let anthropicBody = null;
+  globalThis.fetch = async (_url, opts) => {
+    anthropicBody = JSON.parse(String(opts.body));
+    const sse = [
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: "tu1", name: "ui_screenshot" },
+      },
+      { type: "message_stop" },
+    ]
+      .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+      .join("");
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+  const anthropicChunks = [];
+  try {
+    const p = new AnthropicProvider(
+      { kind: "anthropic", base_url: "http://anthropic.test", default_model: "m" },
+      "sk-test",
+      "anthropic",
+    );
+    await p.chat(
+      {
+        model: "m",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [{ name: "ui.screenshot", description: "d", parameters: { type: "object" } }],
+      },
+      (c) => anthropicChunks.push(c),
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  const aTools = anthropicBody?.tools ?? [];
+  const aCall = anthropicChunks.find((c) => c.type === "tool_call_start");
+  assert(
+    aTools.length === 1 && wireRe.test(String(aTools[0]?.name)) && aTools[0]?.name === "ui_screenshot",
+    "Anthropic request advertises provider-safe tool names",
+    JSON.stringify(aTools),
+  );
+  assert(
+    aCall?.name === "ui.screenshot",
+    "Anthropic tool_use name maps back to the canonical name",
+    JSON.stringify(aCall),
   );
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@familiar/protocol",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Shared types: RPC methods, agent events, message model",
   "type": "module",
   "main": "dist/index.js",
